@@ -1,0 +1,12 @@
+# real recordings, physiology and self-reports never go to git (PROJECT_SPEC §6.4, §10)
+data/
+*.wav
+*.jsonl
+.env
+.env.*
+!.env.example
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

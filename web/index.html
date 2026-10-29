@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Re:Speak</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Re:Speak <small>prototype</small></h1>
+    <span id="conn" class="pill off">server: 未接続</span>
+  </header>
+
+  <main>
+    <section class="panel">
+      <h2>端末</h2>
+      <div class="devices">
+        <div class="device" id="dev-A"></div>
+        <div class="device" id="dev-B"></div>
+      </div>
+      <p class="hint">接触判定・欠損率はPC側の暫定ルール（実機で未検証）。</p>
+    </section>
+
+    <section class="panel">
+      <h2>セッション</h2>
+      <div id="session-idle">
+        <label>セッションID（空欄で自動） <input id="sid" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_-]*"></label>
+        <label><input type="checkbox" id="rec-audio" checked> PCマイクで録音する</label>
+        <label class="consent"><input type="checkbox" id="consent"> 参加者A・B双方が録音・計測の内容と保存期間に同意済み</label>
+        <button id="start" disabled>開始</button>
+      </div>
+      <div id="session-active" hidden>
+        <p><b id="active-id"></b> 記録中 <span id="elapsed"></span> <span id="rec-badge" class="pill rec" hidden>● REC</span></p>
+        <button id="stop" class="danger">停止</button>
+      </div>
+      <p id="session-msg" class="msg"></p>
+    </section>
+
+    <section class="panel">
+      <div class="row">
+        <h2>ライブ波形（直近30秒）</h2>
+        <button id="toggle-live" class="ghost">隠す</button>
+      </div>
+      <p class="hint">面談中は参加者以外に見えないよう「隠す」を推奨（PROJECT_SPEC §8）。</p>
+      <div id="live">
+        <canvas id="live-A-gsr" data-label="A GSR (adc)"></canvas>
+        <canvas id="live-A-ppg" data-label="A PPG IR"></canvas>
+        <canvas id="live-B-gsr" data-label="B GSR (adc)"></canvas>
+        <canvas id="live-B-ppg" data-label="B PPG IR"></canvas>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="row">
+        <h2>振り返り</h2>
+        <select id="session-list"><option value="">セッションを選択</option></select>
+        <button id="refresh" class="ghost">更新</button>
+      </div>
+      <div id="review" hidden>
+        <p id="review-meta" class="hint"></p>
+        <audio id="audio" controls preload="metadata"></audio>
+        <div id="review-charts">
+          <canvas id="rev-A-gsr" data-label="A GSR"></canvas>
+          <canvas id="rev-A-ppg" data-label="A PPG IR"></canvas>
+          <canvas id="rev-B-gsr" data-label="B GSR"></canvas>
+          <canvas id="rev-B-ppg" data-label="B PPG IR"></canvas>
+        </div>
+        <div class="row">
+          <h3>文字起こし</h3>
+          <button id="transcribe">文字起こし実行（ローカル）</button>
+          <span id="job" class="hint"></span>
+        </div>
+        <p class="hint">話者は自動判定しません。各発言のA/Bを手で設定してください。行をクリックするとその位置から再生します。</p>
+        <ol id="transcript"></ol>
+      </div>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
