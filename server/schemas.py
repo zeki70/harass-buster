@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated, Literal, Union
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
@@ -46,7 +46,7 @@ class StatusRecord(_Record):
 
 
 SensorRecord = Annotated[
-    Union[HelloRecord, GsrRecord, PpgRecord, StatusRecord],
+    HelloRecord | GsrRecord | PpgRecord | StatusRecord,
     Field(discriminator="type"),
 ]
 

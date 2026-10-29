@@ -1,4 +1,4 @@
-# Re:Speak — CLI開発引き継ぎ仕様書
+# Re:Speak（リポジトリ: harass-buster）— 設計仕様書
 
 > 更新日: 2026-10-29（JST）  
 > ステータス: 企画・アーキテクチャ設計／実機実装は未検証  
@@ -119,7 +119,7 @@ MAX30102   --I2C---->    |                  MAX30102   --I2C---->    |
                             USB Serial                     USB Serial
                                |                                |
                        Raspberry Pi Zero A               Raspberry Pi Zero B
-                         Node.js bridge                    Node.js bridge
+                         Python bridge                     Python bridge
                            Wi-Fi                               Wi-Fi
                              \                                 /
                               \-----> PC上の受信サーバー <----/
@@ -138,16 +138,18 @@ MAX30102   --I2C---->    |                  MAX30102   --I2C---->    |
 **役割分担**:
 
 - **Arduino**: センサー読み取りのみ。AI推論をしない。
-- **Pi Zero**: ArduinoのUSBシリアル受信、タイムスタンプ補助、一時バッファ、PCへのデータ送信。CHIRIMENの学習資産に合わせ **Node.js / JavaScript** を推奨。ただしCHIRIMENのWebGPIOを必須依存にはしない。USBシリアルには `serialport` 等を用いる。
+- **Pi Zero**: ArduinoのUSBシリアル受信、タイムスタンプ補助、一時バッファ、PCへのデータ送信。~~Node.js推奨~~ → **2026-10-29決定: Python（`tools/bridge.py`）**。PC直挿しの開発時とPi上で同じコードを使い、言語をPythonに揃えるため（`docs/TASKS.md` 方針決定ログ）。
 - **PC**: Python（FastAPI等）で受信、同時録音、保存、音声認識、解析、ローカルWeb UIを担当。音声をPiに載せないことでMVPを簡素化する。
 - **通信**: まず閉じたLAN内のWebSocket（Wi-Fi）を採用。外部公開しない。将来、認証とTLSを検討。
 
 **代替案**: Piの確保が難しい場合は、まずArduino 2台をPCへUSB接続して同じデータ形式で開発し、Piブリッジを後から差し込む。製品形態の最終目標は「各装着者の独立したIoT端末」。開発中の暫定接続は最終仕様と区別する。
 
-## 5. ソフトウェア構成（案）
+## 5. ソフトウェア構成
+
+> 2026-10-29: 実際の構成は `AGENTS.md` の「構成」表が正となる。下の図は当初案で、`pi_bridge/` は `tools/bridge.py` に、`tests/` のファイル名も実装時に変わった。`physiology.py` / `fusion.py` はPhase 5で追加する予定。
 
 ```text
-respeak/
+harass-buster/
 ├── README.md
 ├── AGENTS.md
 ├── docs/
@@ -188,7 +190,7 @@ respeak/
 | プログラム | 入力 | 出力 |
 | --- | --- | --- |
 | `sensor_node.ino` | A0のGSR値、I²C PPG値 | JSON Linesのシリアルストリーム |
-| `pi_bridge/bridge.js` | USBシリアル | `device_id`付きWebSocketメッセージ。再接続・一時バッファ |
+| `tools/bridge.py` | USBシリアル | `device_id`付きWebSocketメッセージ。再接続・一時バッファ |
 | `server/main.py` | 端末A/BのWebSocket | セッション記録、ステータス、UI用API |
 | `audio_capture.py` | PCマイク | PCM WAV（例: 16 kHz、モノラル） |
 | `transcription.py` | WAV | 時刻付き発言テキスト。**発言者は最初は手動で修正** |

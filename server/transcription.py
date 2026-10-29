@@ -45,10 +45,24 @@ class WhisperTranscriber:
         return self._model
 
     def transcribe(self, wav_path: Path) -> list[Segment]:
+        # Decode ourselves: faster-whisper's PyAV path breaks with av>=15 (metadata_errors kwarg).
         segments, _info = self._load().transcribe(
-            str(wav_path), language=self._language, vad_filter=True, beam_size=5
+            load_wav_16k_mono(wav_path), language=self._language, vad_filter=True, beam_size=5
         )
         return [Segment(s.start, s.end, s.text.strip()) for s in segments if s.text.strip()]
+
+
+def load_wav_16k_mono(wav_path: Path):
+    """Read the int16 mono 16 kHz WAV written by audio_capture as float32 in [-1, 1]."""
+    import wave
+
+    import numpy as np
+
+    with wave.open(str(wav_path), "rb") as wav:
+        if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) != (16_000, 1, 2):
+            raise ValueError("expected 16 kHz mono int16 WAV")
+        pcm = wav.readframes(wav.getnframes())
+    return np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
 
 
 class StaticTranscriber:

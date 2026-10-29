@@ -49,7 +49,7 @@ class EnvelopeSender:
                     log.info("[%s] connected to %s", self.device_id, self.url)
                     backoff = 0.5
                     await self._pump(ws)
-            except (OSError, websockets.WebSocketException, asyncio.TimeoutError) as exc:
+            except (TimeoutError, OSError, websockets.WebSocketException) as exc:
                 log.warning("[%s] connection problem: %s (retry in %.1fs)", self.device_id, exc, backoff)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, RECONNECT_MAX_S)

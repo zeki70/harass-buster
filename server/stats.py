@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
-from typing import Mapping
 
 from .schemas import GsrRecord, PpgRecord, SensorRecord, StatusRecord
 
@@ -29,7 +29,7 @@ class DeviceStats:
     gsr_saturated: bool | None = None
     last_status: str | None = None
 
-    def observe(self, boot_id: str, record: SensorRecord, recv_ms: int) -> "DeviceStats":
+    def observe(self, boot_id: str, record: SensorRecord, recv_ms: int) -> DeviceStats:
         new_boot = boot_id != self.boot_id
         missing, resets, last_seq = self.missing, self.seq_resets, self.last_seq
         if new_boot or last_seq is None:

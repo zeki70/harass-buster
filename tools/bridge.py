@@ -10,18 +10,50 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import threading
 import time
 
 import serial  # pyserial
 
-from server.schemas import LineParseError, parse_serial_line, record_to_dict
-
 from .ws_sender import EnvelopeSender
 
 log = logging.getLogger("bridge")
 BAUD = 115200
+MAX_LINE_BYTES = 256
+KNOWN_TYPES = {"hello", "gsr", "ppg", "status"}
+
+
+class LineParseError(ValueError):
+    pass
+
+
+def parse_line(raw: bytes) -> dict | None:
+    """Light framing check only; the PC server does full validation.
+
+    Deliberately dependency-free (no pydantic) so it installs on a Pi Zero (ARMv6).
+    Returns None for blank/comment lines.
+    """
+    if len(raw) > MAX_LINE_BYTES:
+        raise LineParseError(f"line longer than {MAX_LINE_BYTES} bytes")
+    try:
+        line = raw.decode("utf-8").strip()
+    except UnicodeDecodeError as exc:
+        raise LineParseError("not UTF-8") from exc
+    if not line or line.startswith("#"):
+        return None
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise LineParseError(f"invalid JSON: {exc.msg}") from exc
+    if not isinstance(obj, dict) or obj.get("v") != 1:
+        raise LineParseError("not a v1 JSON object")
+    if obj.get("type") not in KNOWN_TYPES:
+        raise LineParseError(f"unknown type {obj.get('type')!r}")
+    if not isinstance(obj.get("seq"), int) or not isinstance(obj.get("device_ms"), int):
+        raise LineParseError("seq/device_ms must be integers")
+    return obj
 
 
 class SerialReader:
@@ -41,23 +73,24 @@ class SerialReader:
 
     def handle_line(self, raw: bytes) -> None:
         try:
-            parsed = parse_serial_line(raw)
+            obj = parse_line(raw)
         except LineParseError as exc:
             self.bad_lines += 1
             log.warning("bad line (%d total): %s | %r", self.bad_lines, exc, raw[:80])
             return
-        if parsed is None:
+        if obj is None:
             return
-        if parsed.device_id != self.device_id:
-            log.error("Arduino says device_id=%s but bridge is %s; dropping", parsed.device_id, self.device_id)
+        if obj.get("device_id") != self.device_id:
+            log.error("Arduino says device_id=%s but bridge is %s; dropping", obj.get("device_id"), self.device_id)
             return
-        rec = parsed.record
-        if rec.type == "hello" or (self.last_seq is not None and rec.seq <= self.last_seq):
+        seq = obj["seq"]
+        if obj["type"] == "hello" or (self.last_seq is not None and seq <= self.last_seq):
             if self.last_seq is not None:
                 self.boot_id = self._new_boot_id()
                 log.info("Arduino restart detected -> boot_id %s", self.boot_id)
-        self.last_seq = rec.seq
-        self.loop.call_soon_threadsafe(self.sender.push, self.boot_id, record_to_dict(rec))
+        self.last_seq = seq
+        record = {k: v for k, v in obj.items() if k not in ("v", "device_id")}
+        self.loop.call_soon_threadsafe(self.sender.push, self.boot_id, record)
 
     def run_forever(self) -> None:
         while True:

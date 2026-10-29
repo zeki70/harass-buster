@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 DEFAULT_MAX_POINTS = 6000
 
@@ -24,8 +24,8 @@ def device_series(rows: list[dict], session_start_ms: int, max_points: int = DEF
     def t_of(r: dict) -> int:
         return r["device_ms"] + offsets[r["boot_id"]] - session_start_ms
 
-    gsr = sorted(((t_of(r), r["adc"]) for r in rows if r["type"] == "gsr"))
-    ppg = sorted(((t_of(r), r["ir"]) for r in rows if r["type"] == "ppg"))
+    gsr = sorted((t_of(r), r["adc"]) for r in rows if r["type"] == "gsr")
+    ppg = sorted((t_of(r), r["ir"]) for r in rows if r["type"] == "ppg")
     status = [{"t": t_of(r), "code": r["code"]} for r in rows if r["type"] == "status"]
     return {
         "gsr": _columns(_decimate(gsr, max_points), "adc"),

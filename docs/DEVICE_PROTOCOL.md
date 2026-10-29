@@ -11,7 +11,7 @@ Arduino ──USBシリアル(JSON Lines)──> ブリッジ ──WebSocket(JS
                                       └─ PC 上の tools/bridge.py（開発用。ArduinoをPCに直挿し）
 ```
 
-**Arduino担当が守るのは §1 だけ**。§2 はブリッジ（Pi / ESP32 等）を作る人向け。`tools/bridge.py` がその参照実装で、Pi上でもそのまま動く（Python 3.9+）。
+**Arduino担当が守るのは §1 だけ**。§2 はブリッジ（Pi / ESP32 等）を作る人向け。`tools/bridge.py` がその参照実装で、Pi上でもそのまま動く（Python 3.9+、`pip install -r requirements-bridge.txt` のみ。pydantic不要）。
 
 ## 1. Arduino → ブリッジ（USBシリアル）
 
