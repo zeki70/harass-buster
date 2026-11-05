@@ -21,6 +21,11 @@ function drawSeries(canvas, ts, vs, tMin, tMax, color, opts = {}) {
   ctx.fillStyle = cssVar("--muted");
   ctx.font = "11px system-ui";
   ctx.fillText(canvas.dataset.label, 6, 13);
+  for (const [a, b] of opts.bands || []) {
+    const x0 = ((a - tMin) / (tMax - tMin)) * w, x1 = ((b - tMin) / (tMax - tMin)) * w;
+    ctx.fillStyle = cssVar("--band");
+    ctx.fillRect(x0, 0, Math.max(2, x1 - x0), h);
+  }
   for (const m of opts.marks || []) {
     const x = ((m - tMin) / (tMax - tMin)) * w;
     ctx.fillStyle = cssVar("--line");
@@ -49,6 +54,13 @@ function drawSeries(canvas, ts, vs, tMin, tMax, color, opts = {}) {
     ctx.stroke();
     ctx.fillStyle = cssVar("--muted");
     ctx.fillText(`${Math.round(lo)}–${Math.round(hi)}`, w - 90, 13);
+  }
+  for (const ev of opts.events || []) {
+    const x = ((ev - tMin) / (tMax - tMin)) * w;
+    ctx.fillStyle = cssVar("--bad");
+    ctx.beginPath();
+    ctx.moveTo(x, h - 2); ctx.lineTo(x - 5, h - 10); ctx.lineTo(x + 5, h - 10);
+    ctx.fill();
   }
   if (opts.cursor != null) {
     const x = ((opts.cursor - tMin) / (tMax - tMin)) * w;
@@ -152,6 +164,7 @@ $("start").addEventListener("click", async () => {
       session_id: $("sid").value.trim() || null,
       record_audio: $("rec-audio").checked,
       consent_confirmed: $("consent").checked,
+      body_led_people: DEVICES.filter((d) => $(`body-${d}`).checked),
     });
     $("consent").checked = false;
     $("start").disabled = true;
@@ -160,7 +173,20 @@ $("start").addEventListener("click", async () => {
   }
 });
 
+$("baseline-end").addEventListener("click", async () => {
+  try {
+    const b = await api("POST", "/api/sessions/baseline-end");
+    $("session-msg").textContent = "";
+    $("baseline-end").textContent = `安静区間を記録しました（${fmtClock(b.end_ms)}まで）`;
+    $("baseline-end").disabled = true;
+  } catch (err) {
+    $("session-msg").textContent = `記録できません: ${err.message}`;
+  }
+});
+
 $("stop").addEventListener("click", async () => {
+  $("baseline-end").disabled = false;
+  $("baseline-end").textContent = "安静の記録を終える（ここから会話）";
   try {
     const manifest = await api("POST", "/api/sessions/stop");
     await loadSessionList(manifest.session_id);
@@ -176,8 +202,55 @@ $("toggle-live").addEventListener("click", () => {
   $("toggle-live").textContent = liveHidden ? "表示" : "隠す";
 });
 
+// ---------- live LED ------------------------------------------------------
+let ledSessionRunning = false;
+
+function renderLed(live) {
+  const sessionEnded = ledSessionRunning && !live;
+  ledSessionRunning = !!live;
+  for (const d of DEVICES) {
+    if (sessionEnded) $(`body-${d}`).checked = false; // consent is per session, never carried over
+    const count = live ? live.led[d] : 0;
+    const row = $(`led-${d}`);
+    [...row.children].forEach((dot, i) => dot.classList.toggle("on", i < count));
+    row.setAttribute("aria-label", `${d}の手元のLED ${count}個点灯`);
+    $(`press-${d}`).disabled = !live;
+    if (live) $(`body-${d}`).checked = live.body_opt_in[d];
+  }
+}
+
+async function pressButton(person) {
+  try {
+    await api("POST", `/api/live/button/${person}`);
+    $("live-msg").textContent = "";
+  } catch (err) {
+    $("live-msg").textContent = `ボタンを送れません: ${err.message}`;
+  }
+}
+
+for (const d of DEVICES) {
+  $(`press-${d}`).addEventListener("click", () => pressButton(d));
+  $(`body-${d}`).addEventListener("change", async (e) => {
+    if ($("session-active").hidden) return; // sent with the start request instead
+    try {
+      await api("PUT", `/api/live/body-opt-in/${d}`, { enabled: e.target.checked });
+      $("live-msg").textContent = "";
+    } catch (err) {
+      $("live-msg").textContent = `切り替えられません: ${err.message}`;
+    }
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+  const person = e.key.toUpperCase();
+  if (DEVICES.includes(person) && !$("session-active").hidden) pressButton(person);
+});
+
 // ---------- review --------------------------------------------------------
-let review = null; // { id, data, tMax }
+let review = null;
+const exportSelection = new Set(); // { id, data, tMax }
 
 async function loadSessionList(select) {
   const list = await api("GET", "/api/sessions");
@@ -195,16 +268,21 @@ async function openReview(id) {
   const m = data.manifest;
   const tMax = Math.max(1000, (m.stop_unix_ms || Date.now()) - m.start_unix_ms);
   review = { id, data, tMax };
+  exportSelection.clear();
+  $("export-count").textContent = 0;
   $("review").hidden = false;
   const audio = m.audio;
   $("review-meta").textContent =
     `長さ ${fmtClock(tMax)} / 音声: ${audio ? `${audio.duration_s}s (${audio.input_device || "?"})` : "なし"}` +
-    (audio && audio.error ? ` / 録音エラー: ${audio.error}` : "");
+    (audio && audio.error ? ` / 録音エラー: ${audio.error}` : "") +
+    Object.entries(data.candidates?.profiles || {})
+      .filter(([, pr]) => pr.hr_median_bpm != null)
+      .map(([who, pr]) => ` / ${who}の普段の脈 ${pr.hr_median_bpm}bpm（±${pr.hr_spread_bpm}）`).join("");
   $("audio").hidden = !audio;
   if (audio) $("audio").src = `/api/sessions/${encodeURIComponent(id)}/audio`;
   $("transcribe").disabled = !audio;
   renderTranscript();
-  renderJob(data.transcription_job);
+  renderJobs(data.jobs);
   drawReview();
 }
 
@@ -221,8 +299,14 @@ function drawReview() {
   for (const d of DEVICES) {
     const dev = review.data.devices[d];
     const color = cssVar(d === "A" ? "--trace-a" : "--trace-b");
-    drawSeries($(`rev-${d}-gsr`), dev.gsr.t, dev.gsr.adc, 0, review.tMax, color, { marks, cursor });
-    drawSeries($(`rev-${d}-ppg`), dev.ppg.t, dev.ppg.ir, 0, review.tMax, color, { marks, cursor });
+    const c = review.data.candidates;
+    const events = $("hide-ai").checked || !c ? [] : [
+      ...c.rows.flatMap((r) => r.reactions), ...c.unlinked_reactions,
+    ].filter((r) => r.person === d).map((r) => r.t_ms);
+    const bands = (signal) => ($("hide-ai").checked || !c ? [] : (c.periods || [])
+      .filter((p) => p.person === d && p.signal === signal).map((p) => [p.start_ms, p.end_ms]));
+    drawSeries($(`rev-${d}-gsr`), dev.gsr.t, dev.gsr.adc, 0, review.tMax, color, { marks, cursor, events, bands: bands("eda") });
+    drawSeries($(`rev-${d}-ppg`), dev.ppg.t, dev.ppg.ir, 0, review.tMax, color, { marks, cursor, events, bands: bands("hr") });
   }
   const current = segs.findIndex((s) => cursor >= s.start_ms && cursor < s.end_ms);
   document.querySelectorAll("#transcript li").forEach((li, i) => li.classList.toggle("current", i === current));
@@ -235,22 +319,158 @@ function seek(sessionMs) {
   a.play();
 }
 
+const TYPE_LABELS = {
+  mental_attack: "精神的な攻撃",
+  isolation: "切り離し",
+  excessive_demand: "過大な要求",
+  insufficient_demand: "過小な要求",
+  privacy_intrusion: "個の侵害",
+  physical_threat: "身体的な攻撃",
+  interruption_pressure: "遮り・圧力",
+};
+
+function badge(text, cls, title) {
+  const b = document.createElement("span");
+  b.className = `badge ${cls || ""}`;
+  b.textContent = text;
+  if (title) b.title = title;
+  return b;
+}
+
+const CATEGORY = {
+  priority: ["振り返り優先", "lv3", "発言の段階が高く、聞き手に反応あり"],
+  audio_only: ["発言由来", "lv2", "発言の段階が高い。聞き手の反応は検出されず（反応がない＝問題ない、ではない）"],
+  ask: ["本人に確認", "lv1", "聞き手に反応あり。発言の段階は低い。原因は決めつけない"],
+  ask_external: ["同時反応", "", "A・B両方が同時に反応。外部要因の可能性"],
+};
+const ANSWERS = [["discomfort", "不快だった"], ["no_discomfort", "不快ではない"], ["unsure", "分からない"]];
+
+function reactionText(r) {
+  const parts = [r.gsr_z != null ? `${r.person}: GSR反応 z=${r.gsr_z}` : `${r.person}: 脈が普段より高い（GSRの反応なし）`];
+  if (r.gsr_recovery_s != null) parts.push(`回復 ${r.gsr_recovery_s}秒`);
+  if (r.hr_delta_bpm != null) parts.push(`脈 ${r.hr_delta_bpm >= 0 ? "+" : ""}${r.hr_delta_bpm}bpm/1分`);
+  if (r.hr_z != null) parts.push(`普段の脈との差 z=${r.hr_z}`);
+  if (r.hr_recovery_s != null) parts.push(`脈の回復 ${r.hr_recovery_s}秒`);
+  if (r.quality.includes("ppg_poor")) parts.push("脈は測定不良");
+  return parts.join(" / ");
+}
+
+function selfReportControl(key, by) {
+  const box = document.createElement("span");
+  box.className = "self-report";
+  const entry = review.data.self_report?.[key];
+  const current = entry?.answer;
+  const label = document.createElement("span");
+  label.textContent = `${by}さんの評価:`;
+  box.append(label);
+  for (const [value, text] of ANSWERS) {
+    const b = document.createElement("button");
+    b.className = `ghost small${current === value ? " chosen" : ""}`;
+    b.textContent = text;
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      saveSelfReport(key, current === value ? null : value, by, entry?.note);
+    });
+    box.append(b);
+  }
+  const note = document.createElement("input");
+  note.placeholder = "メモ（任意・評価を選んでから）";
+  note.maxLength = 500;
+  note.value = entry?.note || "";
+  note.disabled = !current;
+  note.addEventListener("click", (e) => e.stopPropagation());
+  note.addEventListener("change", () => saveSelfReport(key, current, by, note.value.trim() || null));
+  const pick = document.createElement("label");
+  pick.className = "pick";
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.checked = exportSelection.has(key);
+  cb.addEventListener("click", (e) => e.stopPropagation());
+  cb.addEventListener("change", () => {
+    cb.checked ? exportSelection.add(key) : exportSelection.delete(key);
+    $("export-count").textContent = exportSelection.size;
+  });
+  pick.addEventListener("click", (e) => e.stopPropagation());
+  pick.append(cb, " 相談用に含める");
+  box.append(note, pick);
+  return box;
+}
+
+async function saveSelfReport(key, answer, by, note) {
+  try {
+    review.data.self_report = await api(
+      "PUT", `/api/sessions/${encodeURIComponent(review.id)}/self-report/${encodeURIComponent(key)}`,
+      { answer, by, note: note || null });
+    renderTranscript();
+  } catch (err) {
+    $("job").textContent = `評価の保存に失敗: ${err.message}`;
+  }
+}
+
+function segmentBadges(seg, row, j, transcript) {
+  const badges = document.createElement("span");
+  badges.className = "badges";
+  if (row?.category) {
+    const [label, cls, title] = CATEGORY[row.category];
+    badges.append(badge(label, `cat ${cls}`, title));
+  }
+  if (seg.loud_db != null && seg.loud_db >= transcript.loud_threshold_db) {
+    badges.append(badge(`大声 +${seg.loud_db}dB`, "loud", "同じ話者の普段の声との差"));
+  }
+  if (seg.overlap) badges.append(badge("重なり", "", "他の話者と発言が重なっている"));
+  if (j) {
+    if (row?.display_level != null && row.display_level !== j.level) {
+      badges.append(badge(`AI L${j.level} → 優先度${row.display_level}`, `lv${row.display_level}`,
+        "AIの段階（発言の内容）に、聞き手だけの身体の反応で+1した表示上の優先度。AIの段階そのものは変えていない"));
+    } else {
+      badges.append(badge(`L${j.level}`, `lv${j.level}`, "rubric v1 の段階（0〜3）"));
+    }
+    for (const t of j.types) badges.append(badge(TYPE_LABELS[t] || t));
+  }
+  return badges;
+}
+
+function segmentDetails(row, j) {
+  const details = [];
+  if (j && j.level > 0 && j.reason) details.push(`AI: ${j.reason}`);
+  for (const r of row?.reactions || []) details.push(`生体: ${reactionText(r)}${r.simultaneous ? "（同時反応）" : ""}`);
+  for (const n of row?.notes || []) details.push(`注: ${n}`);
+  return details.map((d) => {
+    const span = document.createElement("span");
+    span.className = "reason";
+    span.textContent = d;
+    return span;
+  });
+}
+
 function renderTranscript() {
   const ol = $("transcript");
   ol.replaceChildren();
-  for (const seg of review.data.transcript?.segments || []) {
+  const transcript = review.data.transcript;
+  const hideAi = $("hide-ai").checked;
+  const judged = new Map((review.data.analysis?.items || []).map((i) => [i.segment_id, i]));
+  const fused = new Map((review.data.candidates?.rows || []).map((r) => [r.segment_id, r]));
+  for (const seg of transcript?.segments || []) {
     const li = document.createElement("li");
     const time = document.createElement("time");
     time.textContent = fmtClock(seg.start_ms);
     const sel = document.createElement("select");
     for (const [v, label] of [["", "話者?"], ["A", "A"], ["B", "B"]]) sel.add(new Option(label, v));
     sel.value = seg.speaker || "";
+    sel.title = seg.speaker_source === "auto" ? "自動推定" : "手動設定";
     sel.addEventListener("click", (e) => e.stopPropagation());
     sel.addEventListener("change", () => setSpeaker(seg.id, sel.value || null));
     const text = document.createElement("span");
     text.className = "text";
     text.textContent = seg.text;
-    li.append(time, sel, text);
+    const row = fused.get(seg.id);
+    const j = judged.get(seg.id);
+    const badges = hideAi ? document.createElement("span") : segmentBadges(seg, row, j, transcript);
+    li.append(time, sel, text, badges);
+    if (!hideAi) li.append(...segmentDetails(row, j));
+    const listener = row?.listener || (seg.speaker ? { A: "B", B: "A" }[seg.speaker] : null);
+    if (listener) li.append(selfReportControl(`seg:${seg.id}`, listener));
+    li.classList.toggle("candidate", !hideAi && ["priority", "audio_only"].includes(row?.category));
     li.addEventListener("click", () => seek(seg.start_ms));
     ol.append(li);
   }
@@ -258,6 +478,25 @@ function renderTranscript() {
     const li = document.createElement("li");
     li.textContent = "まだ文字起こしがありません。";
     ol.append(li);
+  }
+  renderUnlinked(hideAi);
+}
+
+function renderUnlinked(hideAi) {
+  const ul = $("unlinked");
+  ul.replaceChildren();
+  const items = hideAi ? [] : review.data.candidates?.unlinked_reactions || [];
+  $("unlinked-wrap").hidden = items.length === 0;
+  for (const r of items) {
+    const li = document.createElement("li");
+    const time = document.createElement("time");
+    time.textContent = fmtClock(r.t_ms);
+    const text = document.createElement("span");
+    text.className = "text";
+    text.textContent = `${reactionText(r)}${r.simultaneous ? "（A・B同時: 外部要因の可能性）" : ""}`;
+    li.append(time, text, selfReportControl(`rx:${r.person}:${r.t_ms}`, r.person));
+    li.addEventListener("click", () => seek(r.t_ms - 3000));
+    ul.append(li);
   }
 }
 
@@ -270,30 +509,52 @@ async function setSpeaker(segId, speaker) {
   }
 }
 
-function renderJob(job) {
-  const labels = { running: "文字起こし中…（初回はモデルのダウンロードあり）", done: "完了", error: "失敗" };
-  $("job").textContent = job ? `${labels[job.state] || job.state}${job.error ? `: ${job.error}` : ""}` : "";
+const JOB_NAMES = { transcribe: "文字起こし", classify: "AI判定" };
+const STATE_NAMES = { running: "実行中…", done: "完了", error: "失敗" };
+
+function renderJobs(jobs) {
+  const parts = [];
+  for (const [kind, job] of Object.entries(jobs || {})) {
+    if (!job) continue;
+    let s = `${JOB_NAMES[kind]}: ${STATE_NAMES[job.state] || job.state}`;
+    if (job.error) s += ` (${job.error})`;
+    if (kind === "transcribe" && job.diarization && !job.diarization.engine) s += "（話者分離なし）";
+    if (kind === "classify" && job.state === "done") s += `（候補 ${job.candidates}件）`;
+    parts.push(s);
+  }
+  $("job").textContent = parts.join(" / ");
 }
 
-$("transcribe").addEventListener("click", async () => {
+async function runJob(kind) {
   const id = review.id;
   try {
-    renderJob(await api("POST", `/api/sessions/${encodeURIComponent(id)}/transcribe`));
+    await api("POST", `/api/sessions/${encodeURIComponent(id)}/${kind}`);
   } catch (err) {
-    $("job").textContent = `開始できません: ${err.message}`;
+    $("job").textContent = `${JOB_NAMES[kind]}を開始できません: ${err.message}`;
     return;
   }
   const poll = setInterval(async () => {
     const data = await api("GET", `/api/sessions/${encodeURIComponent(id)}/timeline`).catch(() => null);
     if (!data || review?.id !== id) return;
-    renderJob(data.transcription_job);
-    if (data.transcription_job?.state !== "running") {
+    renderJobs(data.jobs);
+    if (data.jobs[kind]?.state !== "running") {
       clearInterval(poll);
       review.data = data;
       renderTranscript();
       drawReview();
     }
   }, JOB_POLL_MS);
+}
+
+$("transcribe").addEventListener("click", () => runJob("transcribe"));
+$("classify").addEventListener("click", () => runJob("classify"));
+$("swap").addEventListener("click", async () => {
+  try {
+    review.data.transcript = await api("POST", `/api/sessions/${encodeURIComponent(review.id)}/transcript/swap-speakers`);
+    renderTranscript();
+  } catch (err) {
+    $("job").textContent = `入れ替えに失敗: ${err.message}`;
+  }
 });
 
 $("session-list").addEventListener("change", (e) => openReview(e.target.value).catch((err) => {
@@ -301,6 +562,7 @@ $("session-list").addEventListener("change", (e) => openReview(e.target.value).c
 }));
 $("refresh").addEventListener("click", () => loadSessionList($("session-list").value));
 $("audio").addEventListener("timeupdate", drawReview);
+$("hide-ai").addEventListener("change", () => { if (review) { renderTranscript(); drawReview(); } });
 document.querySelectorAll("#review-charts canvas").forEach((c) =>
   c.addEventListener("click", (e) => review && seek((e.offsetX / c.clientWidth) * review.tMax)));
 window.addEventListener("resize", drawReview);
@@ -317,10 +579,12 @@ function connect() {
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.kind === "samples") pushLive(msg);
+    if (msg.kind === "live") renderLed(msg);
     if (msg.kind === "status") {
       serverNow = msg.now_unix_ms;
       Object.values(msg.devices).forEach(renderDevice);
       renderSession(msg.session);
+      renderLed(msg.live);
     }
   };
 }
@@ -329,3 +593,33 @@ DEVICES.forEach((d) => renderDevice({ device_id: d, rates_hz: {}, seq_resets: 0,
 setInterval(renderLive, 1000 / LIVE_FPS);
 loadSessionList().catch(() => {});
 connect();
+
+$("export-btn").addEventListener("click", async () => {
+  if (!review) return;
+  const by = $("export-by").value;
+  const scenes = [...exportSelection].filter((k) => !k.startsWith("rx:") || k.startsWith(`rx:${by}:`));
+  const skipped = exportSelection.size - scenes.length;
+  if (!scenes.length) {
+    $("export-msg").textContent = "書き出す場面を選んでください（相手の生体反応は書き出せません）";
+    return;
+  }
+  try {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(review.id)}/export`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        by, scenes, include_audio: $("export-audio").checked, include_ai: $("export-ai").checked,
+      }),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).detail || `HTTP ${res.status}`);
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${review.id}-${by}-record.html`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    $("export-msg").textContent = `書き出しました（${scenes.length}場面${skipped ? `、相手の反応${skipped}件は除外` : ""}）。開いて内容を確認してから使ってください。`;
+  } catch (err) {
+    $("export-msg").textContent = `書き出せません: ${err.message}`;
+  }
+});

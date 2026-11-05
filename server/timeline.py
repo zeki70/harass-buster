@@ -1,4 +1,4 @@
-"""Map stored sensor rows onto the session clock (DEVICE_PROTOCOL §3)."""
+"""Map stored sensor rows onto the session clock (DEVICE_PROTOCOL §7)."""
 
 from __future__ import annotations
 

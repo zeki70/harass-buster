@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from server.analysis.classifier import StaticClassifier
 from server.audio_capture import AudioMeta
 from server.main import create_app
 from server.storage import SessionStore
@@ -36,8 +37,14 @@ class FakeRecorder:
 
 @pytest.fixture
 def client(tmp_path):
-    transcriber = StaticTranscriber([Segment(0.0, 1.5, "何回説明すれば分かる？"), Segment(2.0, 3.0, "すみません")])
-    app = create_app(data_dir=tmp_path, recorder_factory=FakeRecorder, transcriber=transcriber)
+    transcriber = StaticTranscriber([Segment(0.0, 1.5, "何回説明すれば分かる？"), Segment(3.0, 4.0, "すみません")])
+    app = create_app(
+        data_dir=tmp_path,
+        recorder_factory=FakeRecorder,
+        transcriber=transcriber,
+        diarizer_factory=lambda: None,
+        classifier_factory=lambda: StaticClassifier({0: 2}),
+    )
     with TestClient(app) as c:
         c.data_dir = tmp_path
         yield c
@@ -68,9 +75,9 @@ def test_a_and_b_with_identical_values_are_stored_separately(client):
     assert start(client, session_id="t1").status_code == 200
     with client.websocket_connect("/ws/device/A") as a, client.websocket_connect("/ws/device/B") as b:
         a.send_text(envelope("A", [0, 1, 2]))
-        assert a.receive_json() == {"ok": True, "n": 3}
+        assert a.receive_json() == {"ok": True, "n": 3, "led": 0}
         b.send_text(envelope("B", [0, 1]))
-        assert b.receive_json() == {"ok": True, "n": 2}
+        assert b.receive_json() == {"ok": True, "n": 2, "led": 0}
     manifest = client.post("/api/sessions/stop").json()
     assert manifest["devices"]["A"]["counts"] == {"gsr": 3}
     assert manifest["devices"]["B"]["counts"] == {"gsr": 2}
@@ -115,7 +122,7 @@ def test_reconnect_with_gap_is_measured(client):
     with client.websocket_connect("/ws/device/A") as a:
         a.send_text(envelope("A", [0, 1, 2]))
         a.receive_json()
-    with client.websocket_connect("/ws/device/A") as a:  # bridge reconnected; seq 3-4 lost
+    with client.websocket_connect("/ws/device/A") as a:  # device reconnected; seq 3-4 lost
         a.send_text(envelope("A", [5, 6]))
         a.receive_json()
     manifest = client.post("/api/sessions/stop").json()
@@ -145,12 +152,7 @@ def test_audio_transcribe_and_speaker_labeling(client):
 
     r = client.post("/api/sessions/t6/transcribe")
     assert r.status_code == 202
-    for _ in range(50):
-        job = client.get("/api/sessions/t6/timeline").json()["transcription_job"]
-        if job["state"] != "running":
-            break
-        time.sleep(0.05)
-    assert job["state"] == "done"
+    assert wait_job(client, "t6", "transcribe")["state"] == "done"
 
     transcript = client.get("/api/sessions/t6/timeline").json()["transcript"]
     assert [s["speaker"] for s in transcript["segments"]] == [None, None]
@@ -163,6 +165,55 @@ def test_audio_transcribe_and_speaker_labeling(client):
     assert client.put("/api/sessions/t6/transcript/9", json={"speaker": "A"}).status_code == 404
     assert client.put("/api/sessions/t6/transcript/0", json={"speaker": "C"}).status_code == 422
     assert client.get("/api/sessions/t6/audio").status_code == 200
+
+
+def wait_job(client, sid, kind):
+    for _ in range(100):
+        job = client.get(f"/api/sessions/{sid}/timeline").json()["jobs"][kind]
+        if job and job["state"] != "running":
+            return job
+        time.sleep(0.05)
+    raise AssertionError("job did not finish")
+
+
+def test_classify_flags_candidates_and_swap_speakers(client):
+    start(client, session_id="t8", record_audio=True)
+    client.post("/api/sessions/stop")
+    assert client.post("/api/sessions/t8/classify").status_code == 409  # transcribe first
+    client.post("/api/sessions/t8/transcribe")
+    wait_job(client, "t8", "transcribe")
+    client.put("/api/sessions/t8/transcript/0", json={"speaker": "A"})
+    client.put("/api/sessions/t8/transcript/1", json={"speaker": "B"})
+    swapped = client.post("/api/sessions/t8/transcript/swap-speakers").json()
+    assert [s["speaker"] for s in swapped["segments"]] == ["B", "A"]
+
+    assert client.post("/api/sessions/t8/classify").status_code == 202
+    assert wait_job(client, "t8", "classify")["state"] == "done"
+    analysis = client.get("/api/sessions/t8/timeline").json()["analysis"]
+    assert analysis["candidates"] == [0]
+    assert analysis["candidate_level"] == 2
+    assert analysis["missing_segment_ids"] == []
+
+
+def test_classifier_unavailable_is_reported(tmp_path):
+    def no_key():
+        raise RuntimeError("GEMINI_API_KEY is not set")
+
+    app = create_app(
+        data_dir=tmp_path,
+        recorder_factory=FakeRecorder,
+        transcriber=StaticTranscriber([Segment(0, 1, "x")]),
+        diarizer_factory=lambda: None,
+        classifier_factory=no_key,
+    )
+    with TestClient(app) as c:
+        start(c, session_id="k1", record_audio=True)
+        c.post("/api/sessions/stop")
+        c.post("/api/sessions/k1/transcribe")
+        wait_job(c, "k1", "transcribe")
+        r = c.post("/api/sessions/k1/classify")
+        assert r.status_code == 409
+        assert "GEMINI_API_KEY" in r.json()["detail"]
 
 
 def test_transcribe_without_audio_is_refused(client):
@@ -180,3 +231,33 @@ def test_device_token_enforced(tmp_path):
         with c.websocket_connect("/ws/device/A?token=s3cret") as ws:
             ws.send_text(envelope("A", [0]))
             assert ws.receive_json()["ok"] is True
+
+
+def test_fusion_runs_after_transcribe_and_self_report_roundtrip(client):
+    start(client, session_id="t9", record_audio=True)
+    client.post("/api/sessions/stop")
+    client.post("/api/sessions/t9/transcribe")
+    wait_job(client, "t9", "transcribe")
+    tl = client.get("/api/sessions/t9/timeline").json()
+    assert tl["candidates"]["ai_available"] is False
+    assert tl["candidates"]["coverage"]["B"]["usable"] is False  # no sensor data in this test
+    assert client.post("/api/sessions/t9/fuse").status_code == 200
+
+    r = client.put("/api/sessions/t9/self-report/seg:0", json={"answer": "discomfort", "by": "B"})
+    assert r.json()["seg:0"]["answer"] == "discomfort"
+    r = client.put("/api/sessions/t9/self-report/rx:B:1500", json={"answer": "unsure", "by": "B"})
+    assert set(r.json()) == {"seg:0", "rx:B:1500"}
+    r = client.put("/api/sessions/t9/self-report/seg:0", json={"answer": None, "by": "B"})
+    assert set(r.json()) == {"rx:B:1500"}
+    assert client.put("/api/sessions/t9/self-report/../x", json={"answer": "unsure", "by": "B"}).status_code != 200
+    assert client.put("/api/sessions/t9/self-report/seg:abc", json={"answer": "unsure", "by": "B"}).status_code == 422
+    assert client.put("/api/sessions/t9/self-report/seg:0", json={"answer": "bad", "by": "B"}).status_code == 422
+
+
+def test_mark_baseline_end(client):
+    assert client.post("/api/sessions/baseline-end").status_code == 409
+    start(client, session_id="t10")
+    b = client.post("/api/sessions/baseline-end").json()
+    assert b["start_ms"] == 0 and b["end_ms"] >= 0
+    manifest = client.post("/api/sessions/stop").json()
+    assert manifest["baseline"] == b

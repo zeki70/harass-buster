@@ -6,3 +6,5 @@ pyserial>=3.5
 sounddevice>=0.4.6
 numpy>=1.26
 faster-whisper>=1.0
+sherpa-onnx>=1.12
+google-genai>=1.0

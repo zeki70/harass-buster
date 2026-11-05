@@ -72,7 +72,7 @@ def test_envelope_parses_mixed_records():
         {"device_id": "Z"},
         {"boot_id": "../etc"},
         {"boot_id": ""},
-        {"v": 2},
+        {"v": 3},
         {"records": [{"type": "gsr", "seq": 0, "device_ms": 0}]},
         {"records": [{"type": "gsr", "seq": 0, "device_ms": 0, "adc": 1}] * 1001},
     ],

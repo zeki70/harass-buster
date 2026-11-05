@@ -75,7 +75,7 @@ async def drive(device: FakeDevice, sender: EnvelopeSender, drop: float, reboot_
         if n % (PPG_HZ // GSR_HZ) == 0:
             records.append(device.gsr(wall_s))
         for rec in records:
-            if device.rng.random() >= drop:  # simulate serial loss: seq still advances
+            if device.rng.random() >= drop:  # simulate link loss: seq still advances
                 sender.push(device.boot_id, rec)
         n += 1
         if reboot_after and not rebooted and time.monotonic() - started > reboot_after:

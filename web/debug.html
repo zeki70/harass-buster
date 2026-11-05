@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>harass-buster 端末デバッグ</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="debug.css">
+</head>
+<body>
+  <header>
+    <h1>端末デバッグ <small><a href="./">メイン画面へ</a></small></h1>
+    <span id="conn" class="pill off">server: 未接続</span>
+  </header>
+
+  <main>
+    <p id="session-warning" class="panel debug-warning" hidden>
+      セッション中です。この画面にはサインの内訳と生の値が出ます。参加者に見えない場所で使ってください。
+    </p>
+
+    <section class="panel">
+      <h2>端末</h2>
+      <div class="devices">
+        <div class="device" id="dbg-A"></div>
+        <div class="device" id="dbg-B"></div>
+      </div>
+    </section>
+
+    <section class="panel" id="log-panel">
+      <div class="row debug-tools">
+        <h2>受信ログ</h2>
+        <label><input type="checkbox" id="f-A" checked> A</label>
+        <label><input type="checkbox" id="f-B" checked> B</label>
+        <label><input type="checkbox" id="f-empty"> 空メッセージも表示</label>
+        <select id="f-type" aria-label="種類で絞り込む">
+          <option value="">すべての種類</option>
+          <option value="problem">問題・規定外だけ</option>
+          <option value="empty">空メッセージ</option>
+          <option>hello</option>
+          <option>gsr</option>
+          <option>ppg</option>
+          <option>status</option>
+          <option>sign</option>
+          <option>link</option>
+          <option>http</option>
+        </select>
+        <button id="pause" class="ghost" type="button">一時停止</button>
+        <button id="copy" class="ghost" type="button">表示中をコピー</button>
+        <button id="clear" class="ghost" type="button">消去</button>
+        <span id="log-count" class="hint"></span>
+      </div>
+      <div class="debug-table">
+        <table>
+          <thead>
+            <tr><th>受信時刻</th><th>端末</th><th>種類</th><th>seq</th><th>device_ms</th><th>内容</th></tr>
+          </thead>
+          <tbody id="log"></tbody>
+        </table>
+      </div>
+      <h3 class="debug-raw-title">届いた内容そのまま（行をクリック）</h3>
+      <pre id="raw" class="debug-raw">行を選ぶと、届いたメッセージの全文とサーバーの応答を表示します。</pre>
+    </section>
+  </main>
+
+  <script src="debug.js"></script>
+</body>
+</html>

@@ -8,10 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from .analysis.align import Word
+
 log = logging.getLogger(__name__)
 
-DEFAULT_MODEL = os.environ.get("RESPEAK_WHISPER_MODEL", "small")
-DEFAULT_LANGUAGE = os.environ.get("RESPEAK_LANGUAGE", "ja")
+DEFAULT_MODEL = os.environ.get("HARASS_BUSTER_WHISPER_MODEL", "small")
+DEFAULT_LANGUAGE = os.environ.get("HARASS_BUSTER_LANGUAGE", "ja")
 
 
 @dataclass(frozen=True)
@@ -24,7 +26,7 @@ class Segment:
 class Transcriber(Protocol):
     name: str
 
-    def transcribe(self, wav_path: Path) -> list[Segment]: ...
+    def words(self, wav_path: Path) -> list[Word]: ...
 
 
 class WhisperTranscriber:
@@ -44,12 +46,16 @@ class WhisperTranscriber:
             self._model = WhisperModel(self._model_size, device="cpu", compute_type="int8")
         return self._model
 
-    def transcribe(self, wav_path: Path) -> list[Segment]:
+    def words(self, wav_path: Path) -> list[Word]:
         # Decode ourselves: faster-whisper's PyAV path breaks with av>=15 (metadata_errors kwarg).
         segments, _info = self._load().transcribe(
-            load_wav_16k_mono(wav_path), language=self._language, vad_filter=True, beam_size=5
+            load_wav_16k_mono(wav_path),
+            language=self._language,
+            vad_filter=True,
+            beam_size=5,
+            word_timestamps=True,
         )
-        return [Segment(s.start, s.end, s.text.strip()) for s in segments if s.text.strip()]
+        return [Word(w.start, w.end, w.word) for s in segments for w in (s.words or [])]
 
 
 def load_wav_16k_mono(wav_path: Path):
@@ -72,26 +78,8 @@ class StaticTranscriber:
         self.name = name
         self._segments = list(segments)
 
-    def transcribe(self, wav_path: Path) -> list[Segment]:
-        return list(self._segments)
-
-
-def to_transcript(segments: list[Segment], audio_offset_ms: int, engine: str) -> dict:
-    """Convert audio-relative segments to session-relative ms. Speakers start unassigned."""
-    return {
-        "engine": engine,
-        "audio_offset_ms": audio_offset_ms,
-        "segments": [
-            {
-                "id": i,
-                "start_ms": audio_offset_ms + round(s.start_s * 1000),
-                "end_ms": audio_offset_ms + round(s.end_s * 1000),
-                "text": s.text,
-                "speaker": None,
-            }
-            for i, s in enumerate(segments)
-        ],
-    }
+    def words(self, wav_path: Path) -> list[Word]:
+        return [Word(s.start_s, s.end_s, s.text) for s in self._segments]
 
 
 def with_speaker(transcript: dict, segment_id: int, speaker: str | None) -> dict:

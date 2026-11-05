@@ -1,4 +1,4 @@
-"""Wire formats defined in docs/DEVICE_PROTOCOL.md (v1)."""
+"""Wire formats defined in docs/DEVICE_PROTOCOL.md (v2; v1 devices still work)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 DEVICE_IDS: tuple[str, ...] = ("A", "B")
 MAX_RECORDS_PER_ENVELOPE = 1000
 MAX_SERIAL_LINE_BYTES = 256
@@ -45,18 +45,25 @@ class StatusRecord(_Record):
     detail: str | None = Field(default=None, max_length=256)
 
 
+class SignRecord(_Record):
+    """The person did something on purpose. `source` names the input, so new ones need no change here."""
+
+    type: Literal["sign"]
+    source: str = Field(min_length=1, max_length=32, pattern=r"^[a-z0-9_]+$")
+
+
 SensorRecord = Annotated[
-    HelloRecord | GsrRecord | PpgRecord | StatusRecord,
+    HelloRecord | GsrRecord | PpgRecord | StatusRecord | SignRecord,
     Field(discriminator="type"),
 ]
 
 
 class DeviceEnvelope(BaseModel):
-    """Bridge -> PC WebSocket message."""
+    """Pi -> PC WebSocket message."""
 
     model_config = ConfigDict(extra="ignore", frozen=True)
 
-    v: Literal[1]
+    v: Literal[1, 2]
     device_id: DeviceId
     boot_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9._-]+$")
     pi_received_unix_ms: int | None = Field(default=None, ge=0)

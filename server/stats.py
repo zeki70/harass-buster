@@ -6,12 +6,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
-from .schemas import GsrRecord, PpgRecord, SensorRecord, StatusRecord
+from .schemas import GsrRecord, PpgRecord, SensorRecord, SignRecord, StatusRecord
 
 # Contact heuristics. UNVERIFIED on real hardware: tune after Phase 1.
 PPG_FINGER_OFF_IR = 50_000  # SparkFun MAX3010x examples treat IR < 50k as "no finger"
 GSR_SATURATION_LOW = 5
-GSR_SATURATION_HIGH = 1018  # 10-bit ADC rail
+GSR_SATURATION_HIGH = 1018  # top of the 0-1023 scale
 
 
 @dataclass(frozen=True)
@@ -46,7 +46,8 @@ class DeviceStats:
             else min(self.clock_offset_ms, offset_sample)
         )
         counts = dict(self.counts)
-        counts[record.type] = counts.get(record.type, 0) + 1
+        if not isinstance(record, SignRecord):  # the status API must not show who signed (spec §7.5)
+            counts[record.type] = counts.get(record.type, 0) + 1
         return replace(
             self,
             boot_id=boot_id,
