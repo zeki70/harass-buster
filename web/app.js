@@ -149,6 +149,7 @@ async function openSession(id) {
   renderTranscript();
   renderJobs(data.jobs);
   if (typeof renderOverview === "function") renderOverview(); // overview.js (demo only)
+  if (Object.values(data.jobs || {}).some((j) => j?.state === "running")) pollJobs(id); // started elsewhere
 }
 
 function renderRelease() {
@@ -198,6 +199,11 @@ function renderJobs(jobs) {
   for (const [kind, job] of Object.entries(jobs || {})) {
     if (!job) continue;
     let s = `${JOB_NAMES[kind]}: ${STATE_NAMES[job.state] || job.state}`;
+    if (job.state === "running") {
+      const pct = job.fraction != null ? ` ${Math.round(job.fraction * 100)}%` : "";
+      const elapsed = job.started_unix_ms ? `（経過 ${fmtClock(Date.now() - job.started_unix_ms)}）` : "";
+      s = `${JOB_NAMES[kind]}: ${job.stage || "実行中"}${pct}…${elapsed}`;
+    }
     if (job.error) s += ` (${job.error})`;
     if (kind === "transcribe" && job.diarization && !job.diarization.engine) s += "（話者分離なし）";
     if (kind === "classify" && job.state === "done") s += `（候補 ${job.candidates}件）`;
@@ -218,12 +224,19 @@ async function runJob(kind, body) {
     $("job").textContent = `${JOB_NAMES[kind]}を開始できません: ${err.message}`;
     return;
   }
-  const poll = setInterval(async () => {
+  pollJobs(id);
+}
+
+let jobPoll = null;
+
+function pollJobs(id) {
+  clearInterval(jobPoll);
+  jobPoll = setInterval(async () => {
     const data = await api("GET", `/api/sessions/${encodeURIComponent(id)}/timeline`).catch(() => null);
-    if (!data || current?.id !== id) return;
+    if (!data || current?.id !== id) { clearInterval(jobPoll); return; }
     renderJobs(data.jobs);
-    if (data.jobs[kind]?.state !== "running") {
-      clearInterval(poll);
+    if (!Object.values(data.jobs).some((j) => j?.state === "running")) {
+      clearInterval(jobPoll);
       current.data = data;
       renderRelease();
       renderTranscript();

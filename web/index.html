@@ -86,7 +86,7 @@
         <p class="hint">「まとめて解析」は、文字起こし → 話者分離 → 生体との統合を行い、チェックしたときだけGeminiでの判定と統合まで続ける。Geminiは架空・同意済みのデータでのみ使用。結果は各自の画面に出る。</p>
         <div id="overview" class="panel-inner" hidden>
           <h3>2人の結果（デモのみ）</h3>
-          <p class="hint">デモモードで、まとめて解析の後だけ表示します。本人の評価・ふりかえり・相談窓口に送ったものは表示しません。▲＝反応、薄い橙の帯＝その人の普段より高い状態。生体反応は不快感の証明ではなく、AIの目安はハラスメントの認定ではありません。</p>
+          <p class="hint">デモモードで、まとめて解析の後だけ表示します。本人の評価・ふりかえり・相談窓口に送ったものは表示しません。▲＝反応、薄い橙の帯＝その人の普段より高い状態、灰色＝センサーの値が取れていない区間（解析から外している）。生体反応は不快感の証明ではなく、AIの目安はハラスメントの認定ではありません。</p>
           <audio id="ov-audio" controls preload="metadata"></audio>
           <div id="ov-charts">
             <canvas id="ov-A-gsr" data-label="A GSR"></canvas>
@@ -94,6 +94,8 @@
             <canvas id="ov-B-gsr" data-label="B GSR"></canvas>
             <canvas id="ov-B-ppg" data-label="B PPG IR"></canvas>
           </div>
+          <div class="body-summary panel-inner" id="ov-summary-A"></div>
+          <div class="body-summary panel-inner" id="ov-summary-B"></div>
           <ol id="ov-transcript"></ol>
           <div id="ov-unlinked-wrap" hidden>
             <h3>発言と対応しない反応</h3>

@@ -12,6 +12,7 @@
   --trace-b: #c2410c;
   --cursor: #d64545;
   --band: rgba(196, 127, 0, 0.14);
+  --gap: rgba(102, 112, 133, 0.18);
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -82,3 +83,6 @@ label.block textarea, textarea { display: block; width: 100%; margin-top: 4px; p
 #ov-charts canvas { height: 80px; cursor: pointer; }
 #ov-transcript li.candidate { border-left: 4px solid var(--bad); }
 #ov-transcript li.current { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.body-summary { font-size: 12px; color: var(--text); }
+.body-summary h4 { margin: 4px 0; font-size: 13px; }
+.body-summary ul { margin: 0 0 8px; padding-left: 18px; }

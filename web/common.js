@@ -63,6 +63,13 @@ function renderDeviceCard(el, d, title) {
     </dl>`;
 }
 
+const BREAK_GAP_MS = 1500; // a longer time step means no data in between: do not draw a line across it
+
+function usable(v, opts) {
+  return v != null && !Number.isNaN(v) && (opts.minValid == null || v >= opts.minValid);
+}
+
+// opts: marks, cursor, events, bands (orange), gaps (grey: not measured), minValid (drop values below)
 function drawSeries(canvas, ts, vs, tMin, tMax, color, opts = {}) {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -70,53 +77,98 @@ function drawSeries(canvas, ts, vs, tMin, tMax, color, opts = {}) {
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
+  const xOf = (t) => ((t - tMin) / (tMax - tMin)) * w;
+  for (const [a, b] of opts.gaps || []) {
+    ctx.fillStyle = cssVar("--gap");
+    ctx.fillRect(xOf(a), 0, Math.max(2, xOf(b) - xOf(a)), h);
+  }
+  for (const [a, b] of opts.bands || []) {
+    ctx.fillStyle = cssVar("--band");
+    ctx.fillRect(xOf(a), 0, Math.max(2, xOf(b) - xOf(a)), h);
+  }
+  for (const m of opts.marks || []) {
+    ctx.fillStyle = cssVar("--line");
+    ctx.fillRect(xOf(m), 0, 1, h);
+  }
   ctx.fillStyle = cssVar("--muted");
   ctx.font = "11px system-ui";
   ctx.fillText(canvas.dataset.label, 6, 13);
-  for (const [a, b] of opts.bands || []) {
-    const x0 = ((a - tMin) / (tMax - tMin)) * w, x1 = ((b - tMin) / (tMax - tMin)) * w;
-    ctx.fillStyle = cssVar("--band");
-    ctx.fillRect(x0, 0, Math.max(2, x1 - x0), h);
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < (vs || []).length; i++) {
+    if (ts[i] >= tMin && usable(vs[i], opts)) { lo = Math.min(lo, vs[i]); hi = Math.max(hi, vs[i]); }
   }
-  for (const m of opts.marks || []) {
-    const x = ((m - tMin) / (tMax - tMin)) * w;
-    ctx.fillStyle = cssVar("--line");
-    ctx.fillRect(x, 0, 1, h);
-  }
-  if (!ts || ts.length < 2) {
+  if (lo === Infinity) {
     ctx.fillText("データなし", w / 2 - 24, h / 2);
   } else {
-    let lo = Infinity, hi = -Infinity;
-    for (let i = 0; i < vs.length; i++) {
-      if (ts[i] >= tMin) { lo = Math.min(lo, vs[i]); hi = Math.max(hi, vs[i]); }
-    }
     if (hi - lo < 1) { hi += 1; lo -= 1; }
     const pad = 16;
     ctx.strokeStyle = color;
     ctx.lineWidth = 1.2;
     ctx.beginPath();
-    let started = false;
+    let prevT = null;
     for (let i = 0; i < ts.length; i++) {
-      if (ts[i] < tMin) continue;
-      const x = ((ts[i] - tMin) / (tMax - tMin)) * w;
+      if (ts[i] < tMin || !usable(vs[i], opts)) { prevT = null; continue; }
+      const x = xOf(ts[i]);
       const y = pad + (1 - (vs[i] - lo) / (hi - lo)) * (h - pad - 4);
-      started ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-      started = true;
+      const joined = prevT != null && ts[i] - prevT <= BREAK_GAP_MS;
+      joined ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+      prevT = ts[i];
     }
     ctx.stroke();
     ctx.fillStyle = cssVar("--muted");
-    ctx.fillText(`${Math.round(lo)}–${Math.round(hi)}`, w - 90, 13);
+    ctx.fillText(`${Math.round(lo)}–${Math.round(hi)}${opts.unit ? ` ${opts.unit}` : ""}`, w - 110, 13);
   }
   for (const ev of opts.events || []) {
-    const x = ((ev - tMin) / (tMax - tMin)) * w;
+    const x = xOf(ev);
     ctx.fillStyle = cssVar("--bad");
     ctx.beginPath();
     ctx.moveTo(x, h - 2); ctx.lineTo(x - 5, h - 10); ctx.lineTo(x + 5, h - 10);
     ctx.fill();
   }
   if (opts.cursor != null) {
-    const x = ((opts.cursor - tMin) / (tMax - tMin)) * w;
     ctx.fillStyle = cssVar("--cursor");
-    ctx.fillRect(x, 0, 2, h);
+    ctx.fillRect(xOf(opts.cursor), 0, 2, h);
   }
+}
+
+// The pulse chart: bpm computed on the server when available, else the raw PPG without no-contact values.
+const PPG_NO_CONTACT_IR = 50_000; // server/stats.py PPG_FINGER_OFF_IR
+
+function pulseSeries(candidates, person, device) {
+  const hr = candidates?.hr_series?.[person];
+  if (hr && hr.bpm.some((v) => v != null)) return { t: hr.t, v: hr.bpm, label: "脈拍", unit: "bpm", minValid: null };
+  return { t: device?.ppg?.t || [], v: device?.ppg?.ir || [], label: "PPG IR", unit: "", minValid: PPG_NO_CONTACT_IR };
+}
+
+// What the body data did in this session (server/analysis/body_summary.py), as plain sentences.
+function bodySummaryLines(s) {
+  if (!s) return ["身体のデータがないため、この人の反応は結果に使っていません。"];
+  const pct = (x) => (x == null ? "?" : `${Math.round(x * 100)}%`);
+  const lines = [
+    `測れていた時間: GSR ${pct(s.measured_ratio)}、脈の指の接触 ${pct(s.ppg_contact_ratio)}（灰色の区間は測れていないので解析から外しています）`,
+    `聞いた発言 ${s.utterances_heard}件のうち、センサーの値がほとんどなく反応が分からないもの ${s.utterances_unmeasured}件`,
+    `発言に結び付いた反応 ${s.reactions_linked}件、発言と対応しない反応 ${s.reactions_unlinked}件、値が戻った直後で無視した反応 ${s.reactions_ignored_after_gap}件`,
+    `身体の反応で表示の優先度が上がった発言 ${s.raised_by_body}件（うち段階1から「振り返り優先」 ${s.promoted_by_body}件）、反応だけで「気になれば確認」になった発言 ${s.ask_by_body}件`,
+    `普段より高い状態が続いた区間 ${s.raised_periods}件`,
+  ];
+  if (s.gsr_trend) {
+    lines.push(`GSRの全体の傾向: 最初 ${s.gsr_trend.start_adc} → 最後 ${s.gsr_trend.end_adc}（${s.gsr_trend.delta_adc >= 0 ? "+" : ""}${s.gsr_trend.delta_adc}）。${s.gsr_trend.direction}。ゆっくりした変化は「反応」には数えず、普段との比較にだけ使います`);
+  }
+  if (s.usual?.hr_median_bpm != null) {
+    lines.push(`普段の基準（${s.usual.reference === "rest" ? "安静区間" : "この記録全体"}）: 脈 ${s.usual.hr_median_bpm} bpm`);
+  }
+  lines.push("AIの段階そのものは身体のデータで変えていません。反応がないことで候補から外すこともしていません。");
+  return lines;
+}
+
+function renderBodySummary(el, summary, title) {
+  const h = document.createElement("h4");
+  h.textContent = title;
+  const ul = document.createElement("ul");
+  for (const line of bodySummaryLines(summary)) {
+    const li = document.createElement("li");
+    li.textContent = line;
+    ul.append(li);
+  }
+  el.replaceChildren(h, ul);
 }

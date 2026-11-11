@@ -99,13 +99,25 @@ def test_recontact_times_and_level_periods_after_them():
     assert not crosses_recontact(100.0, 130.0, [35.0])
 
 
-def test_reaction_right_after_recontact_is_marked():
+def _with_response_at(sample):
     from server.analysis.physiology import person_physiology
 
     adc = np.concatenate([worn(900), plateau(250), worn(1500)])
-    adc[1250:1280] -= np.linspace(0, 30, 30)  # 10 s after re-contact (115 s)
-    adc[1280:1400] -= np.linspace(30, 0, 120)
+    adc[sample:sample + 30] -= np.linspace(0, 30, 30)
+    adc[sample + 30:sample + 150] -= np.linspace(30, 0, 120)
     t_ms = (np.arange(adc.size) * 100).tolist()
     series = {"gsr": {"t": t_ms, "adc": adc.tolist()}, "ppg": {"t": [], "ir": []}}
-    rx = [r for r in person_physiology("B", series).reactions if 120_000 <= r.t_ms <= 130_000]
+    return person_physiology("B", series)
+
+
+def test_reaction_soon_after_the_signal_returns_is_ignored():
+    # the signal returns at ~118 s (plateau ends at 115 s + 3 s guard); a response at ~123 s
+    phys = _with_response_at(1230)
+    assert not [r for r in phys.reactions if 118_000 <= r.t_ms <= 128_000]
+    assert any(118_000 <= t <= 128_000 for t in phys.ignored_after_gap_ms)
+
+
+def test_reaction_later_after_the_signal_returns_is_marked():
+    phys = _with_response_at(1350)  # ~135 s: 17 s after the signal returned
+    rx = [r for r in phys.reactions if 130_000 <= r.t_ms <= 140_000]
     assert rx and "gsr_settling" in rx[0].quality

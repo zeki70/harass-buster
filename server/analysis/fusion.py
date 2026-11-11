@@ -13,6 +13,8 @@ Physiology never changes the AI level. It may only ADD weight, never remove it (
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+
 from .baseline import PersonState
 from .classifier import CANDIDATE_LEVEL
 from .physiology import Reaction
@@ -23,6 +25,7 @@ LINK_AFTER_END_MS = 5000  # onset may come up to this long after the utterance e
 LINK_AFTER_END_MS_HR = 10000  # pulse-only onsets are estimated, so allow a wider window
 SIMULTANEOUS_MS = 3000  # A and B reacting this close together -> likely a shared external cause
 CONTEXT_LOOKBACK_MS = 15000
+MEASURED_MIN_FRACTION = 0.5  # below this share of usable GSR during an utterance, "no reaction" means nothing
 
 CATEGORY_LABELS = {
     "priority": "振り返り優先（発言の段階が高い、または段階1で聞き手に反応あり）",
@@ -75,14 +78,27 @@ def _period_notes(person: str | None, seg: dict, states: dict[str, PersonState])
     ]
 
 
+def measured_fraction(times_ms: list[int] | None, hz: float, start_ms: int, end_ms: int) -> float | None:
+    """Share of the expected usable GSR samples that exist in [start, end]. None = no data source."""
+    if times_ms is None:
+        return None
+    expected = max(1.0, (end_ms - start_ms) / 1000 * hz)
+    lo, hi = bisect_left(times_ms, start_ms), bisect_right(times_ms, end_ms)
+    return min(1.0, (hi - lo) / expected)
+
+
 def fuse(
     segments: list[dict],
     analysis: dict | None,
     reactions: dict[str, list[Reaction]],
     coverage: dict,
     states: dict[str, PersonState] | None = None,
+    measured: dict[str, list[int]] | None = None,
+    measured_hz: float = 10.0,
 ) -> dict:
+    """measured: per person, the session times (ms, sorted) of usable GSR samples."""
     states = states or {}
+    measured = measured or {}
     levels = {i["segment_id"]: i["level"] for i in (analysis or {}).get("items", [])}
     simultaneous = mark_simultaneous(reactions)
     by_segment: dict[int, list[dict]] = {}
@@ -112,6 +128,10 @@ def fuse(
         promoted = bool(genuine) and level == PROMOTE_LEVEL
         display_level = None if level is None else min(MAX_LEVEL, level + 1) if genuine else level
         listener_cov = coverage.get(listener or "", {})
+        frac = None if listener is None else measured_fraction(
+            measured.get(listener), measured_hz, s["start_ms"], s["end_ms"] + LINK_AFTER_END_MS
+        )
+        unmeasured = frac is not None and frac < MEASURED_MIN_FRACTION and not listener_rx
         if (high and genuine) or promoted:
             category = "priority"
         elif high:
@@ -129,6 +149,8 @@ def fuse(
             notes.append("話者が未設定のため、聞き手の反応は対応付けていない")
         elif category == "audio_only" and not listener_cov.get("usable"):
             notes.append(f"{listener}の生体データが不足しており、反応の有無は分からない")
+        elif unmeasured:
+            notes.append(f"この発言の間、{listener}のセンサーの値がほとんど取れていない（反応の有無は分からない）")
         notes.extend(_period_notes(listener, s, states))
         if any(r["while_speaking"] for r in listener_rx):
             notes.append("反応の時点で聞き手自身も話していた（発話自体で上がることがある）")
@@ -140,6 +162,7 @@ def fuse(
                 "level": level,
                 "category": category,
                 "promoted_by_reaction": promoted,
+                "listener_measured": None if frac is None else not unmeasured,
                 "display_level": display_level,
                 "reactions": by_segment.get(s["id"], []),
                 "notes": notes,

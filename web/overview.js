@@ -53,8 +53,12 @@ function drawOverview() {
     const events = reactions.filter((r) => r.person === d).map((r) => r.t_ms);
     const bands = (signal) => (c?.periods || []).filter((p) => p.person === d && p.signal === signal)
       .map((p) => [p.start_ms, p.end_ms]);
-    drawSeries($(`ov-${d}-gsr`), dev.gsr.t, dev.gsr.adc, 0, ov.tMax, color, { marks, cursor, events, bands: bands("eda") });
-    drawSeries($(`ov-${d}-ppg`), dev.ppg.t, dev.ppg.ir, 0, ov.tMax, color, { marks, cursor, events, bands: bands("hr") });
+    const gaps = c?.gaps?.[d] || [];
+    drawSeries($(`ov-${d}-gsr`), dev.gsr.t, dev.gsr.adc, 0, ov.tMax, color, { marks, cursor, events, gaps, bands: bands("eda") });
+    const pulse = pulseSeries(c, d, dev);
+    $(`ov-${d}-ppg`).dataset.label = `${d} ${pulse.label}`;
+    drawSeries($(`ov-${d}-ppg`), pulse.t, pulse.v, 0, ov.tMax, color,
+      { marks, cursor, events, gaps, bands: bands("hr"), unit: pulse.unit, minValid: pulse.minValid });
   }
   const now = segs.findIndex((s) => cursor >= s.start_ms && cursor < s.end_ms);
   document.querySelectorAll("#ov-transcript li").forEach((li, i) => li.classList.toggle("current", i === now));
@@ -130,6 +134,9 @@ async function renderOverview() {
     $("ov-audio").hidden = !m.audio;
     if (m.audio) $("ov-audio").src = `/api/sessions/${encodeURIComponent(id)}/audio`;
     renderOverviewLists();
+    for (const d of DEVICES) {
+      renderBodySummary($(`ov-summary-${d}`), data.candidates?.body_summary?.[d], `${d}さんの身体のデータが結果に与えた影響`);
+    }
     drawOverview();
   } catch (err) {
     box.hidden = true;

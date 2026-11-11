@@ -42,7 +42,8 @@ PPG_MIN_VALID_FRACTION = 0.7
 # Pulse-only reactions (no GSR event): pulse rises ~5-15 s after a stimulus, so the onset is
 # estimated this long before the start of the "higher than usual" stretch.
 HR_ONLY_LEAD_S = 10.0
-GSR_SETTLE_S = 30.0  # reactions this soon after the fingers were put back are marked, not dropped
+GSR_SETTLE_S = 30.0  # reactions this soon after the signal came back are marked...
+GSR_IGNORE_AFTER_GAP_S = 10.0  # ...and this soon they are ignored: the value is still jumping back (2026-11-11)
 HR_ONLY_MERGE_S = 15.0  # a GSR event this close to the stretch already covers it
 
 
@@ -243,6 +244,7 @@ def hr_change(grid: np.ndarray, hr: np.ndarray, onset: float) -> tuple[float | N
 class PersonPhysiology:
     reactions: tuple[Reaction, ...]
     state: PersonState
+    ignored_after_gap_ms: tuple[int, ...] = ()
 
 
 def _ppg_poor(ppg_t: np.ndarray, ppg_ok: np.ndarray, onset: float) -> bool:
@@ -270,7 +272,11 @@ def person_physiology(person: str, series: dict, rest_ms: tuple[int, int] | None
     out = []
     events = gsr_events(t, s)
     recontacts = recontact_times(t, s) if t.size else []
+    ignored: list[int] = []
     for onset, z, amp, rec in events:
+        if any(0 <= onset - r <= GSR_IGNORE_AFTER_GAP_S for r in recontacts):
+            ignored.append(round(onset * 1000))
+            continue
         poor = _ppg_poor(ppg_t, ppg_ok, onset)
         delta, hr_rec = (None, None) if poor or not grid.size else hr_change(grid, hr, onset)
         out.append(
@@ -312,7 +318,7 @@ def person_physiology(person: str, series: dict, rest_ms: tuple[int, int] | None
                 source="hr",
             )
         )
-    return PersonPhysiology(tuple(sorted(out, key=lambda r: r.t_ms)), state)
+    return PersonPhysiology(tuple(sorted(out, key=lambda r: r.t_ms)), state, tuple(ignored))
 
 
 def person_reactions(person: str, series: dict) -> list[Reaction]:

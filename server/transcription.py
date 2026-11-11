@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -23,10 +24,13 @@ class Segment:
     text: str
 
 
+Progress = Callable[[str, float | None], None]  # (stage, fraction 0..1 or None)
+
+
 class Transcriber(Protocol):
     name: str
 
-    def words(self, wav_path: Path) -> list[Word]: ...
+    def words(self, wav_path: Path, progress: Progress | None = None) -> list[Word]: ...
 
 
 class WhisperTranscriber:
@@ -46,16 +50,23 @@ class WhisperTranscriber:
             self._model = WhisperModel(self._model_size, device="cpu", compute_type="int8")
         return self._model
 
-    def words(self, wav_path: Path) -> list[Word]:
+    def words(self, wav_path: Path, progress: Progress | None = None) -> list[Word]:
         # Decode ourselves: faster-whisper's PyAV path breaks with av>=15 (metadata_errors kwarg).
-        segments, _info = self._load().transcribe(
+        if progress:
+            progress("文字起こしのモデルを読み込み中", None)
+        segments, info = self._load().transcribe(
             load_wav_16k_mono(wav_path),
             language=self._language,
             vad_filter=True,
             beam_size=5,
             word_timestamps=True,
         )
-        return [Word(w.start, w.end, w.word) for s in segments for w in (s.words or [])]
+        out: list[Word] = []
+        for s in segments:  # a generator: the work happens while iterating, so progress is real
+            out.extend(Word(w.start, w.end, w.word) for w in (s.words or []))
+            if progress and info.duration:
+                progress("文字起こし", min(1.0, s.end / info.duration))
+        return out
 
 
 def load_wav_16k_mono(wav_path: Path):
@@ -78,7 +89,9 @@ class StaticTranscriber:
         self.name = name
         self._segments = list(segments)
 
-    def words(self, wav_path: Path) -> list[Word]:
+    def words(self, wav_path: Path, progress: Progress | None = None) -> list[Word]:
+        if progress:
+            progress("文字起こし", 1.0)
         return [Word(s.start_s, s.end_s, s.text) for s in self._segments]
 
 

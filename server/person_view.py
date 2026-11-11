@@ -49,6 +49,9 @@ def candidates_for(cands: dict | None, person: str) -> dict | None:
         "periods": [p for p in cands.get("periods", []) if p.get("person") == person],
         "rows": [_row_for(r, person) for r in cands.get("rows", [])],
         "unlinked_reactions": [_own_reaction(r) for r in cands.get("unlinked_reactions", []) if r.get("person") == person],
+        "gaps": {k: v for k, v in (cands.get("gaps") or {}).items() if k == person},
+        "hr_series": {k: v for k, v in (cands.get("hr_series") or {}).items() if k == person},
+        "body_summary": {k: v for k, v in (cands.get("body_summary") or {}).items() if k == person},
     }
 
 

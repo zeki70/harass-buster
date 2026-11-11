@@ -172,6 +172,8 @@ async function openReview(id) {
   $("audio").hidden = !audio;
   if (audio) $("audio").src = `/api/sessions/${encodeURIComponent(id)}/audio`;
   $("waiting").hidden = data.released;
+  $("body-summary").hidden = !data.released || $("hide-ai").checked;
+  if (data.released) renderBodySummary($("body-summary"), data.candidates?.body_summary?.[ME.person], "この記録で、あなたの身体のデータが結果に与えた影響");
   for (const el of ["transcript", "export-panel"]) $(el).hidden = !data.released;
   renderTranscript();
   drawReview();
@@ -196,11 +198,16 @@ function drawReview() {
   const cursor = $("audio").src ? $("audio").currentTime * 1000 + audioOffset() : null;
   const hide = $("hide-ai").checked;
   const dev = review.data.device || { gsr: { t: [], adc: [] }, ppg: { t: [], ir: [] } };
+  const c = review.data.candidates;
   const events = hide ? [] : myReactions().map((r) => r.t_ms);
-  const bands = (signal) => (hide ? [] : (review.data.candidates?.periods || [])
+  const bands = (signal) => (hide ? [] : (c?.periods || [])
     .filter((p) => p.signal === signal).map((p) => [p.start_ms, p.end_ms]));
-  drawSeries($("rev-gsr"), dev.gsr.t, dev.gsr.adc, 0, review.tMax, myColor(), { marks, cursor, events, bands: bands("eda") });
-  drawSeries($("rev-ppg"), dev.ppg.t, dev.ppg.ir, 0, review.tMax, myColor(), { marks, cursor, events, bands: bands("hr") });
+  const gaps = c?.gaps?.[ME.person] || [];
+  drawSeries($("rev-gsr"), dev.gsr.t, dev.gsr.adc, 0, review.tMax, myColor(), { marks, cursor, events, gaps, bands: bands("eda") });
+  const pulse = pulseSeries(c, ME.person, dev);
+  $("rev-ppg").dataset.label = `あなたの${pulse.label}`;
+  drawSeries($("rev-ppg"), pulse.t, pulse.v, 0, review.tMax, myColor(),
+    { marks, cursor, events, gaps, bands: bands("hr"), unit: pulse.unit, minValid: pulse.minValid });
   const current = segs.findIndex((s) => cursor >= s.start_ms && cursor < s.end_ms);
   document.querySelectorAll("#transcript li").forEach((li, i) => li.classList.toggle("current", i === current));
 }
@@ -438,7 +445,12 @@ $("session-list").addEventListener("change", (e) => openReview(e.target.value).c
 }));
 $("refresh").addEventListener("click", () => loadSessionList($("session-list").value));
 $("audio").addEventListener("timeupdate", drawReview);
-$("hide-ai").addEventListener("change", () => { if (review) { renderTranscript(); drawReview(); } });
+$("hide-ai").addEventListener("change", () => {
+  if (!review) return;
+  $("body-summary").hidden = !review.data.released || $("hide-ai").checked;
+  renderTranscript();
+  drawReview();
+});
 document.querySelectorAll("#review-charts canvas").forEach((c) =>
   c.addEventListener("click", (e) => review && seek((e.offsetX / c.clientWidth) * review.tMax)));
 window.addEventListener("resize", drawReview);

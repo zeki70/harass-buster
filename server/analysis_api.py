@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable
 from typing import Literal
 
@@ -22,7 +23,7 @@ from .analysis.pipeline import (
 from .analysis.prosody import relative_loudness
 from .release import is_released, release
 from .storage import SessionStore
-from .transcription import Transcriber, with_speaker
+from .transcription import Progress, Transcriber, with_speaker
 
 log = logging.getLogger(__name__)
 
@@ -75,15 +76,25 @@ class AnalysisService:
     def jobs_for(self, session_id: str) -> dict:
         return {kind: self._jobs.get((session_id, kind)) for kind in JOB_KINDS}
 
-    def _start_job(self, session_id: str, kind: JobKind, work: Callable[[], dict], summary: Callable[[dict], dict]) -> dict:
+    def _start_job(
+        self, session_id: str, kind: JobKind, work: Callable[[Progress], dict], summary: Callable[[dict], dict]
+    ) -> dict:
         key = (session_id, kind)
         if any((self._jobs.get((session_id, k)) or {}).get("state") == "running" for k in JOB_KINDS):
             raise HTTPException(409, "another analysis is already running for this session")
-        self._jobs[key] = {"state": "running"}
+        started = int(time.time() * 1000)
+        self._jobs[key] = {"state": "running", "stage": "開始", "fraction": None, "started_unix_ms": started}
+
+        def progress(stage: str, fraction: float | None) -> None:
+            """Called from the worker thread. Replaces the dict, so readers never see a half update."""
+            current = self._jobs.get(key) or {}
+            if current.get("state") == "running":
+                rounded = None if fraction is None else round(fraction, 3)
+                self._jobs[key] = {**current, "stage": stage, "fraction": rounded}
 
         async def run() -> None:
             try:
-                result = await asyncio.to_thread(work)
+                result = await asyncio.to_thread(work, progress)
                 self._jobs[key] = {"state": "done", **summary(result)}
             except Exception as exc:
                 log.exception("%s failed for %s", kind, session_id)
@@ -105,8 +116,9 @@ class AnalysisService:
             except AnalysisError as exc:
                 raise HTTPException(409, str(exc)) from exc
 
-            def work() -> dict:
-                transcript = transcribe_session(store, self._transcriber, self._diarizer_factory())
+            def work(progress: Progress) -> dict:
+                transcript = transcribe_session(store, self._transcriber, self._diarizer_factory(), progress)
+                progress("生体データとの統合", None)
                 fuse_session(store)
                 return transcript
 
@@ -134,11 +146,15 @@ class AnalysisService:
                 except Exception as exc:
                     raise HTTPException(409, f"AI classifier unavailable: {exc}") from exc
 
-            def work() -> dict:
-                transcript = transcribe_session(store, self._transcriber, self._diarizer_factory())
+            def work(progress: Progress) -> dict:
+                transcript = transcribe_session(store, self._transcriber, self._diarizer_factory(), progress)
                 if transcript["segments"]:  # silence: nothing to fuse or classify, not an error
+                    progress("生体データとの統合", None)
                     fuse_session(store)
-                analysis = _classify_then_fuse(store, classifier) if classifier and transcript["segments"] else None
+                analysis = None
+                if classifier and transcript["segments"]:
+                    progress(f"AI判定（Gemini、{len(transcript['segments'])}発言）", None)
+                    analysis = _classify_then_fuse(store, classifier)
                 summary = {
                     "segments": len(transcript["segments"]),
                     "diarization": transcript["diarization"],
@@ -161,7 +177,7 @@ class AnalysisService:
             return self._start_job(
                 session_id,
                 "classify",
-                lambda: _classify_then_fuse(store, classifier),
+                lambda progress: (progress("AI判定（Gemini）", None), _classify_then_fuse(store, classifier))[1],
                 lambda a: {"engine": a["engine"], "candidates": len(a["candidates"])},
             )
 
