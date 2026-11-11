@@ -81,10 +81,13 @@ def test_ask_external_is_shown_as_ask():
     assert heard["category"] == "ask"
 
 
-def test_ai_levels_only_for_what_i_heard():
-    assert [i["segment_id"] for i in person_view(DATA, "A")["analysis"]["items"]] == [1]
-    b = person_view(DATA, "B")["analysis"]
-    assert [i["segment_id"] for i in b["items"]] == [0] and b["candidates"] == [0]
+def test_ai_levels_for_own_and_heard_utterances():
+    """The speaker also gets the AI's reading of their own words, as feedback."""
+    for me in ("A", "B"):
+        assert [i["segment_id"] for i in person_view(DATA, me)["analysis"]["items"]] == [0, 1]
+    # but the row of my own utterance still shows nothing derived from the listener's body
+    own_row = next(r for r in person_view(DATA, "A")["candidates"]["rows"] if r["segment_id"] == 0)
+    assert "display_level" not in own_row and "category" not in own_row
 
 
 def test_transcript_is_shared():

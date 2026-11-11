@@ -289,6 +289,31 @@ function segmentBadges(seg, row, j, transcript) {
   return badges;
 }
 
+// My own utterance: only the AI's reading of the words. The row's priority/category come from the
+// listener's body, so they are never shown here (the server does not send them either).
+function ownBadges(seg, j, transcript) {
+  const badges = document.createElement("span");
+  badges.className = "badges";
+  if (seg.loud_db != null && seg.loud_db >= transcript.loud_threshold_db) {
+    badges.append(badge(`大声 +${seg.loud_db}dB`, "loud", "あなたの普段の声との差"));
+  }
+  if (seg.overlap) badges.append(badge("重なり", "", "相手の発言と重なっている"));
+  if (j) {
+    badges.append(badge(`自分の発言 L${j.level}`, `own lv${j.level}`,
+      "あなたの発言をAIが rubric v1 に照らした目安（0〜3）。言い方を見直す参考で、ハラスメントの認定ではない"));
+    for (const t of j.types) badges.append(badge(TYPE_LABELS[t] || t, "own"));
+  }
+  return badges;
+}
+
+function ownDetails(j) {
+  if (!j || j.level === 0 || !j.reason) return [];
+  const span = document.createElement("span");
+  span.className = "reason own";
+  span.textContent = `AI（あなたの発言の見直しの参考）: ${j.reason}`;
+  return [span];
+}
+
 function segmentDetails(row, j) {
   const details = [];
   if (j && j.level > 0 && j.reason) details.push(`AI: ${j.reason}`);
@@ -320,10 +345,16 @@ function renderTranscript() {
     text.className = "text";
     text.textContent = seg.text;
     const heard = seg.speaker === otherPerson();
+    const mine = seg.speaker === ME.person;
     const row = heard ? fused.get(seg.id) : null;
-    const j = heard ? judged.get(seg.id) : null;
-    li.append(time, who, text, hideAi ? document.createElement("span") : segmentBadges(seg, row, j, transcript));
-    if (!hideAi) li.append(...segmentDetails(row, j));
+    const j = judged.get(seg.id);
+    let badges = document.createElement("span");
+    if (!hideAi && heard) badges = segmentBadges(seg, row, j, transcript);
+    if (!hideAi && mine) badges = ownBadges(seg, j, transcript);
+    li.append(time, who, text, badges);
+    if (!hideAi && heard) li.append(...segmentDetails(row, j));
+    if (!hideAi && mine) li.append(...ownDetails(j));
+    li.classList.toggle("own-flag", !hideAi && mine && (j?.level ?? 0) >= (review.data.analysis?.candidate_level ?? 2));
     if (heard) li.append(selfReportControl(`seg:${seg.id}`));
     li.classList.toggle("candidate", !hideAi && ["priority", "audio_only"].includes(row?.category));
     li.addEventListener("click", () => seek(seg.start_ms));

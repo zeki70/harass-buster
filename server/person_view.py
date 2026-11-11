@@ -7,8 +7,9 @@ Hidden even indirectly:
   other person's body, so only the text (and nothing derived from the listener) is shown;
 - the "simultaneous" flag on own reactions (it says the other person reacted at the same time);
   "ask_external" is shown as "ask" for the same reason;
-- AI levels for one's own utterances (the AI rates the speaker's words as a reflection prompt for the
-  listener; showing them to the speaker would turn it into a verdict on that person).
+AI levels are shown for every utterance, one's own included (2026-11-11): the speaker also gets
+feedback on their own words. For one's own utterances only the AI's reading of the text is shown;
+the priority and category of that row come from the listener's body, so they stay hidden.
 """
 
 from __future__ import annotations
@@ -51,17 +52,9 @@ def candidates_for(cands: dict | None, person: str) -> dict | None:
     }
 
 
-def analysis_for(analysis: dict | None, transcript: dict | None, person: str) -> dict | None:
-    """AI items only for utterances this person heard (spoken by the other)."""
-    if not analysis:
-        return None
-    speakers = {s["id"]: s.get("speaker") for s in (transcript or {}).get("segments", [])}
-    heard = {i for i, sp in speakers.items() if sp == other(person)}
-    return {
-        **{k: v for k, v in analysis.items() if k not in ("items", "candidates")},
-        "items": [i for i in analysis.get("items", []) if i.get("segment_id") in heard],
-        "candidates": [c for c in analysis.get("candidates", []) if c in heard],
-    }
+def analysis_for(analysis: dict | None) -> dict | None:
+    """The AI reads only the words, not anyone's body, so both people see all of it."""
+    return analysis
 
 
 def self_report_for(reports: dict | None, person: str) -> dict:
@@ -84,7 +77,7 @@ def person_view(data: dict, person: str) -> dict:
         "manifest": manifest_for(data["manifest"], person),
         "device": data["devices"].get(person),
         "transcript": data.get("transcript"),
-        "analysis": analysis_for(data.get("analysis"), data.get("transcript"), person),
+        "analysis": analysis_for(data.get("analysis")),
         "candidates": candidates_for(data.get("candidates"), person),
         "self_report": self_report_for(data.get("self_report"), person),
         "feedback": (data.get("feedback") or {}).get(person),
