@@ -22,6 +22,7 @@ from .prosody import (
     relative_loudness,
     utterance_level,
 )
+from .sentences import guess_speaker, split_sentences
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +98,8 @@ def transcribe_session(
         "diarization": diarization,
         "audio_offset_ms": offset,
         "loud_threshold_db": LOUD_DB_ABOVE_OWN_MEDIAN,
+        # word times, so the AI step can re-cut into sentences without transcribing again
+        "words": [[offset + round(w.start_s * 1000), offset + round(w.end_s * 1000), w.text] for w in words],
         "segments": [
             {
                 "id": i,
@@ -118,6 +121,60 @@ def transcribe_session(
     if stale.exists():  # segment ids may have changed: an old AI judgement would sit on the wrong lines
         stale.replace(store.dir / "analysis.stale.json")
     return transcript
+
+
+def _speaker_note(manifest: dict) -> str:
+    wearer = manifest.get("wearer")
+    if wearer is None:
+        return ""
+    other = next(d for d in DEVICE_IDS if d != wearer)
+    return (
+        f"これは動画の音声です。{other} は強い言い方をしている側、{wearer} は言われている側の声です。"
+        "センサーを着けて見ている人自身の声は入っていません。"
+    )
+
+
+def classify_with_speakers(store: SessionStore, classifier: Classifier, progress: Progress | None = None) -> dict:
+    """One AI call: re-cut into sentences (word times kept), then the AI gives each sentence its speaker
+    and its level. Local speaker separation is passed only as a guess. Used by the one-button analysis;
+    the separate ② keeps speakers as they are, so manual fixes are not overwritten."""
+    transcript = store.read_json("transcript.json") or {}
+    words = transcript.get("words")
+    if not words or not transcript.get("segments"):
+        return classify_session(store, classifier)
+    manifest = store.read_json("manifest.json") or {}
+    roles = manifest.get("roles") or DEFAULT_ROLES
+    offset = transcript.get("audio_offset_ms", 0)
+    db = frame_dbfs(load_wav_16k_mono(store.dir / "audio.wav"))
+    segments = [
+        {
+            "id": i,
+            **sent,
+            "speaker": guess_speaker(sent, transcript["segments"]),
+            "speaker_source": "auto",
+            "cluster": None,
+            "overlap": False,
+            "level_dbfs": None if (lv := utterance_level(
+                db, (sent["start_ms"] - offset) / 1000, (sent["end_ms"] - offset) / 1000)) is None else round(lv, 1),
+        }
+        for i, sent in enumerate(split_sentences(words))
+    ]
+    if progress:
+        progress(f"AI判定と話者の推定（Gemini、{len(segments)}文）", None)
+    judgement = classifier.classify(segments, roles, assign_speakers=True, speaker_note=_speaker_note(manifest))
+    said = {j.segment_id: j.speaker for j in judgement.items if j.speaker in roles}
+    segments = [
+        {**s, "speaker": said[s["id"]], "speaker_source": "ai"} if s["id"] in said else s for s in segments
+    ]
+    loud = relative_loudness([s["level_dbfs"] for s in segments], [s["speaker"] for s in segments])
+    segments = [{**s, "loud_db": ld} for s, ld in zip(segments, loud)]
+    store.write_json(
+        "transcript.json",
+        {**transcript, "segments": segments, "segmented_by": "sentences", "speakers_by": classifier.name},
+    )
+    analysis = to_analysis(judgement, segments, classifier.name)
+    store.write_json("analysis.json", analysis)
+    return analysis
 
 
 def classify_session(store: SessionStore, classifier: Classifier, roles: dict[str, str] | None = None) -> dict:

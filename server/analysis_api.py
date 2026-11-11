@@ -17,6 +17,7 @@ from .analysis.pipeline import (
     Diarizer,
     audio_offset_ms,
     classify_session,
+    classify_with_speakers,
     fuse_session,
     transcribe_session,
 )
@@ -153,8 +154,9 @@ class AnalysisService:
                     fuse_session(store)
                 analysis = None
                 if classifier and transcript["segments"]:
-                    progress(f"AI判定（Gemini、{len(transcript['segments'])}発言）", None)
-                    analysis = _classify_then_fuse(store, classifier)
+                    analysis = classify_with_speakers(store, classifier, progress)
+                    progress("生体データとの統合（話者を反映）", None)
+                    fuse_session(store)
                 summary = {
                     "segments": len(transcript["segments"]),
                     "diarization": transcript["diarization"],

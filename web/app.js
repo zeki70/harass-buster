@@ -170,7 +170,7 @@ function renderTranscript() {
     const sel = document.createElement("select");
     for (const [v, label] of [["", "話者?"], ["A", "A"], ["B", "B"]]) sel.add(new Option(label, v));
     sel.value = seg.speaker || "";
-    sel.title = seg.speaker_source === "auto" ? "自動推定" : "手動設定";
+    sel.title = { auto: "声から自動推定", auto_video: "動画の声として自動で割り当て", ai: "AIが内容から推定" }[seg.speaker_source] || "手動設定";
     sel.addEventListener("change", () => setSpeaker(seg.id, sel.value || null));
     const text = document.createElement("span");
     text.className = "text";

@@ -393,9 +393,9 @@ def test_classifier_gets_the_roles_from_the_manifest(tmp_path):
     seen = {}
 
     class Spy(StaticClassifier):
-        def classify(self, segments, roles):
+        def classify(self, segments, roles, **kw):
             seen.update(roles)
-            return super().classify(segments, roles)
+            return super().classify(segments, roles, **kw)
 
     app = create_app(
         data_dir=tmp_path, recorder_factory=FakeRecorder, transcriber=StaticTranscriber([Segment(0, 1, "x")]),
