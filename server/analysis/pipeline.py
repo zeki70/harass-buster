@@ -101,6 +101,19 @@ def classify_session(store: SessionStore, classifier: Classifier, roles: dict[st
 
 
 FULL_RESOLUTION = 10**9
+# The resting stretch is meant to be the first 1-3 minutes. A much longer one means the button was
+# pressed late (2026-11-05: at 795 s of 859 s), and would make the whole talk the "usual" level.
+REST_MIN_MS = 30_000
+REST_MAX_MS = 300_000
+
+
+def usable_rest(baseline: dict | None) -> tuple[int, int] | None:
+    if not baseline:
+        return None
+    start, end = baseline.get("start_ms", 0), baseline.get("end_ms")
+    if end is None or not REST_MIN_MS <= end - start <= REST_MAX_MS:
+        return None
+    return start, end
 
 
 def fuse_session(store: SessionStore) -> dict:
@@ -110,8 +123,7 @@ def fuse_session(store: SessionStore) -> dict:
     if not transcript or not transcript.get("segments"):
         raise AnalysisError("transcribe first")
     start = manifest["start_unix_ms"]
-    rest = manifest.get("baseline")
-    rest_ms = (rest["start_ms"], rest["end_ms"]) if rest else None
+    rest_ms = usable_rest(manifest.get("baseline"))
     reactions, cov, states = {}, {}, {}
     for person in DEVICE_IDS:
         series = device_series(list(store.iter_sensor(person)), start, FULL_RESOLUTION)

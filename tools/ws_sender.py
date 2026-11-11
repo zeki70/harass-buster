@@ -13,7 +13,7 @@ import websockets
 
 log = logging.getLogger(__name__)
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 FLUSH_INTERVAL_S = 0.2
 KEEPALIVE_S = 1.0  # a quiet device still needs replies, which carry the LED count
 MAX_BATCH = 500

@@ -15,8 +15,6 @@ from .schemas import DEVICE_IDS
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 REPLACE_RETRIES = 20
 REPLACE_RETRY_S = 0.05
-LIVE_SIGNALS_FILE = "live_signals.jsonl"
-LIVE_SIGNALS_KEY = "live_signals"
 
 
 class InvalidSessionId(ValueError):
@@ -60,18 +58,6 @@ class SessionStore:
             handle.write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
             handle.flush()
 
-    def append_live_signal(self, row: dict) -> None:
-        """Which sign fired when. Kept out of the API: other people only ever see the LED count."""
-        with self._lock:
-            if self._closed:
-                return
-            handle = self._handles.get(LIVE_SIGNALS_KEY)
-            if handle is None:
-                handle = (self.dir / LIVE_SIGNALS_FILE).open("a", encoding="utf-8")
-                self._handles[LIVE_SIGNALS_KEY] = handle
-            handle.write(json.dumps(row, separators=(",", ":")) + "\n")
-            handle.flush()
-
     def close(self) -> None:
         with self._lock:
             self._closed = True
@@ -95,9 +81,17 @@ class SessionStore:
 
     def read_json(self, name: str) -> object | None:
         path = self.dir / name
-        if not path.exists():
-            return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        # Windows briefly refuses to open a file while write_json replaces it; retry like the writer does.
+        for attempt in range(REPLACE_RETRIES):
+            if not path.exists():
+                return None
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except PermissionError:
+                if attempt == REPLACE_RETRIES - 1:
+                    raise
+                time.sleep(REPLACE_RETRY_S)
+        return None
 
     def iter_sensor(self, device_id: str) -> Iterator[dict]:
         path = self.sensor_path(device_id)

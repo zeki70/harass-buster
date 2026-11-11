@@ -35,7 +35,6 @@ function buildCard(device) {
       <dt>再起動</dt><dd data-f="resets">–</dd>
       <dt>接触</dt><dd data-f="contact">–</dd>
       <dt>最後のstatus</dt><dd data-f="status">–</dd>
-      <dt>LEDの本数</dt><dd data-f="led">–</dd>
     </dl>
     <p class="debug-note" data-f="note" hidden></p>
     <div>
@@ -66,7 +65,7 @@ function contactText(summary) {
   return parts.join(" / ") || "–";
 }
 
-function renderStatus(device, summary, ledCount) {
+function renderStatus(device, summary) {
   const state = field(device, "state");
   state.textContent = summary.connected_recently ? "受信中" : "未受信";
   state.className = `pill ${summary.connected_recently ? "on" : "off"}`;
@@ -77,7 +76,6 @@ function renderStatus(device, summary, ledCount) {
   setText(device, "resets", String(summary.seq_resets ?? 0));
   setText(device, "contact", contactText(summary));
   setText(device, "status", summary.last_status ?? "–", summary.last_status ? "bad" : "");
-  setText(device, "led", ledCount == null ? "セッション外" : `${ledCount} 本`);
   if (summary.boot_id) setText(device, "boot", summary.boot_id);
   const note = field(device, "note");
   const counts = summary.counts || {};
@@ -262,7 +260,7 @@ async function pollStatus() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const status = await response.json();
     $("session-warning").hidden = status.session == null;
-    DEVICES.forEach((device) => renderStatus(device, status.devices[device], status.live?.led?.[device]));
+    DEVICES.forEach((device) => renderStatus(device, status.devices[device]));
   } catch (error) {
     console.warn("status request failed", error);
     $("conn").textContent = "server: 応答なし";
@@ -274,9 +272,14 @@ function connect() {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const socket = new WebSocket(`${scheme}://${location.host}/ws/debug`);
   socket.onopen = () => { $("conn").textContent = "server: 接続中"; $("conn").className = "pill on"; };
-  socket.onclose = () => {
-    $("conn").textContent = "server: 切断（再接続中）";
+  socket.onclose = (event) => {
     $("conn").className = "pill off";
+    if (event.code === 4403) {
+      // off unless the server was started with --debug: this screen shows both people's raw values
+      $("conn").textContent = "デバッグ画面は無効（サーバーを --debug 付きで起動）";
+      return;
+    }
+    $("conn").textContent = "server: 切断（再接続中）";
     setTimeout(connect, RECONNECT_MS);
   };
   socket.onmessage = (event) => onMessage(JSON.parse(event.data));

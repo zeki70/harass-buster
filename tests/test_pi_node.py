@@ -2,7 +2,13 @@
 
 import pytest
 
-from tools.i2c_sensors import Ads1115, Max30102, SensorMissing, parse_fifo, raw_to_counts
+from tools.i2c_sensors import (
+    Ads1115,
+    Max30102,
+    SensorMissing,
+    parse_fifo,
+    raw_to_counts,
+)
 from tools.pi_node import PPG_POLL_MS, SensorNode, sensor_openers
 
 
@@ -232,8 +238,9 @@ def test_fifo_overflow_is_reported():
 
 
 def test_records_pass_the_server_schema():
-    from server.schemas import parse_envelope
     import json
+
+    from server.schemas import parse_envelope
 
     node, records = make_node(ads=FakeAds(), ppg=FakeMax(samples=[(1, 60000)]))
     run(node, 300)

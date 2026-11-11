@@ -3,24 +3,33 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>harass-buster</title>
+  <title>harass-buster 運営</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <header>
-    <h1>harass-buster <small>prototype</small></h1>
-    <a href="debug.html" class="hint">端末デバッグ</a>
-    <span id="conn" class="pill off">server: 未接続</span>
+    <h1>harass-buster <small>運営画面</small></h1>
+    <nav class="row">
+      <a href="me.html?person=A" class="hint">Aさんの画面</a>
+      <a href="me.html?person=B" class="hint">Bさんの画面</a>
+      <a href="debug.html" class="hint">端末デバッグ</a>
+      <span id="conn" class="pill off">server: 未接続</span>
+    </nav>
   </header>
 
   <main>
+    <section class="panel note-panel">
+      <p class="hint">この画面には、どちらの<b>身体のデータ・AIの結果・本人の評価も表示しません</b>。それぞれの記録は、本人が自分のトークンで「Aさんの画面」「Bさんの画面」を開いて見ます。
+        トークンはサーバーを起動したターミナルに表示されます（`.env` の <code>HARASS_BUSTER_TOKEN_A</code> / <code>_B</code> で固定もできる）。本人にだけ渡してください。</p>
+    </section>
+
     <section class="panel">
       <h2>端末</h2>
       <div class="devices">
         <div class="device" id="dev-A"></div>
         <div class="device" id="dev-B"></div>
       </div>
-      <p class="hint">接触判定・欠損率はPC側の暫定ルール（実機で未検証）。</p>
+      <p class="hint">接続と受信の状態だけを表示する。接触判定・欠損率はPC側の暫定ルール（実機で未検証）。</p>
     </section>
 
     <section class="panel">
@@ -33,7 +42,7 @@
       </div>
       <div id="session-active" hidden>
         <p><b id="active-id"></b> 記録中 <span id="elapsed"></span> <span id="rec-badge" class="pill rec" hidden>● REC</span></p>
-        <p class="hint">開始後、センサーを着けて<b>2人とも黙って安静に</b>1〜3分過ごし、「安静の記録を終える」を押してから会話を始める。この区間が各人の「普段」の基準になる（押さなければ会話全体が基準）。</p>
+        <p class="hint">開始後、センサーを着けて<b>2人とも黙って安静に</b>1〜3分過ごし、「安静の記録を終える」を押してから会話を始める。この区間が各人の「普段」の基準になる（押さなければ会話全体が基準。5分を過ぎると押せない）。<br>センサーは面談の最後まで着けたままにする。外れていた区間は解析から除くが、その間の反応は分からない。</p>
         <button id="baseline-end" class="ghost">安静の記録を終える（ここから会話）</button>
         <button id="stop" class="danger">停止</button>
       </div>
@@ -41,89 +50,35 @@
     </section>
 
     <section class="panel">
-      <h2>手元のLED（画面上の試作）</h2>
-      <p class="hint">光る本数は「サインがいくつ重なったか」で、嫌さの度合いや判定ではない。何で光ったかは表示しない。光っても理由は聞かず、話すペースを落として相手に話す時間を渡す。</p>
-      <div class="leds">
-        <div class="led-box">
-          <h3>Aの手元 <small>Bのサイン</small></h3>
-          <div class="led-row" id="led-A" role="img" aria-label="Aの手元のLED 0個点灯"><i></i><i></i><i></i></div>
-          <button id="press-B" class="ghost">Bのボタン（キー b）</button>
-          <label><input type="checkbox" id="body-B"> Bの身体データをLEDに使う</label>
-        </div>
-        <div class="led-box">
-          <h3>Bの手元 <small>Aのサイン</small></h3>
-          <div class="led-row" id="led-B" role="img" aria-label="Bの手元のLED 0個点灯"><i></i><i></i><i></i></div>
-          <button id="press-A" class="ghost">Aのボタン（キー a）</button>
-          <label><input type="checkbox" id="body-A"> Aの身体データをLEDに使う</label>
-        </div>
-      </div>
-      <p class="hint">身体データは本人がチェックしたときだけ使い、会議中でもすぐ切れる。音声は声の大きさだけをPC内で見る。話者が分からないため、大きな声は両方のLEDに1個ずつ足される。</p>
-      <p id="live-msg" class="msg"></p>
-    </section>
-
-    <section class="panel">
       <div class="row">
-        <h2>ライブ波形（直近30秒）</h2>
-        <button id="toggle-live" class="ghost">隠す</button>
-      </div>
-      <p class="hint">面談中は参加者以外に見えないよう「隠す」を推奨（PROJECT_SPEC §8）。</p>
-      <div id="live">
-        <canvas id="live-A-gsr" data-label="A GSR (adc)"></canvas>
-        <canvas id="live-A-ppg" data-label="A PPG IR"></canvas>
-        <canvas id="live-B-gsr" data-label="B GSR (adc)"></canvas>
-        <canvas id="live-B-ppg" data-label="B PPG IR"></canvas>
-      </div>
-    </section>
-
-    <section class="panel">
-      <div class="row">
-        <h2>振り返り</h2>
+        <h2>解析</h2>
         <select id="session-list"><option value="">セッションを選択</option></select>
         <button id="refresh" class="ghost">更新</button>
       </div>
       <div id="review" hidden>
         <p id="review-meta" class="hint"></p>
-        <audio id="audio" controls preload="metadata"></audio>
-        <p class="hint">▲＝反応、薄い橙の帯＝その人の普段（この会話全体の中央値）より高い状態が15秒以上続いた区間。</p>
-        <div id="review-charts">
-          <canvas id="rev-A-gsr" data-label="A GSR"></canvas>
-          <canvas id="rev-A-ppg" data-label="A PPG IR"></canvas>
-          <canvas id="rev-B-gsr" data-label="B GSR"></canvas>
-          <canvas id="rev-B-ppg" data-label="B PPG IR"></canvas>
-        </div>
         <div class="row">
-          <h3>文字起こし</h3>
-          <button id="transcribe">① 文字起こし＋話者分離（ローカル）</button>
-          <button id="swap" class="ghost">A/B入れ替え</button>
-          <button id="classify">② AI判定（Gemini）＋生体と統合</button>
+          <button id="analyze">まとめて解析</button>
+          <label><input type="checkbox" id="use-ai"> AI判定にGeminiを使う（文字起こしの<b>テキストをGoogleに送信</b>）</label>
           <span id="job" class="hint"></span>
         </div>
-        <p class="hint">話者は自動推定。違っていたら直してから②を実行（A=上司役として判定する）。②は文字起こしの<b>テキストをGoogleに送信</b>するため、架空・同意済みのデータでのみ使用。
-          AI判定は振り返り候補の目安で、ハラスメントの認定ではない（docs/rubric_v1.md）。行をクリックするとその位置から再生。</p>
-        <label class="hint"><input type="checkbox" id="hide-ai"> AI・生体の結果を隠して、先に本人が評価する（評価実験ではこちらを使う: spec §9）</label>
-        <ol id="transcript"></ol>
-        <div id="export-panel" class="panel-inner">
-          <h3>相談用に書き出す</h3>
-          <p class="hint">「相談用に含める」にチェックした場面と、その<b>前後2分</b>の会話（時刻・話者・本文・本人の評価）を、印刷できるHTMLにします。
-            本人の身体の記録だけを含め、相手の生体データは含めません。<b>自動では送信しません</b>。</p>
+        <p class="hint">「まとめて解析」は、文字起こし → 話者分離 → 生体との統合を行い、チェックしたときだけGeminiでの判定と統合まで続ける。Geminiは架空・同意済みのデータでのみ使用。結果は各自の画面に出る。</p>
+        <details class="hint">
+          <summary>個別に実行・話者の修正</summary>
           <div class="row">
-            <span>選択 <b id="export-count">0</b> 件</span>
-            <label>書き出す人 <select id="export-by"><option value="B">B</option><option value="A">A</option></select></label>
-            <label><input type="checkbox" id="export-audio"> 音声を含める（相手の声も含まれます）</label>
-            <label><input type="checkbox" id="export-ai"> AIの目安を含める</label>
-            <button id="export-btn">書き出し</button>
+            <button id="transcribe" class="ghost">① 文字起こし＋話者分離（ローカル）</button>
+            <button id="swap" class="ghost">A/B入れ替え</button>
+            <button id="classify" class="ghost">② AI判定（Gemini）＋生体と統合</button>
           </div>
-          <p id="export-msg" class="hint"></p>
-        </div>
-        <div id="unlinked-wrap" hidden>
-          <h3>発言と対応しない生体反応</h3>
-          <p class="hint">原因は分からない。気になる場合だけ評価してください。</p>
-          <ol id="unlinked"></ol>
-        </div>
+          <p>話者は自動推定。違っていたら下の一覧で直し、②だけをやり直す（AIはA=上司役として判定する）。話者を直した後は②で統合し直さないと、各自の画面の対応付けが古いままになる。</p>
+          <audio id="audio" controls preload="metadata"></audio>
+          <ol id="transcript"></ol>
+        </details>
       </div>
     </section>
   </main>
 
+  <script src="common.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

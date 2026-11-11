@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>harass-buster 本人画面</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>harass-buster <small id="who">本人画面</small></h1>
+    <nav class="row">
+      <button id="logout" class="ghost small" hidden>この端末から閉じる</button>
+      <span id="conn" class="pill off">未接続</span>
+    </nav>
+  </header>
+
+  <main>
+    <section class="panel" id="login">
+      <h2>本人の確認</h2>
+      <p class="hint">この画面には、<b>あなた自身の身体のデータと評価だけ</b>が表示されます。相手の脈や反応、相手の評価は表示されません。相手にもあなたのデータは見えません。</p>
+      <div class="row">
+        <label>あなたは <select id="person"><option value="A">A</option><option value="B">B</option></select></label>
+        <label>トークン <input id="token" type="password" autocomplete="off"></label>
+        <button id="enter">開く</button>
+      </div>
+      <p id="login-msg" class="msg"></p>
+    </section>
+
+    <div id="app" hidden>
+      <section class="panel">
+        <div class="row">
+          <h2>あなたの端末</h2>
+          <button id="toggle-live" class="ghost">波形を表示</button>
+        </div>
+        <div class="device" id="dev-me"></div>
+        <p id="session-state" class="hint"></p>
+        <div id="live" hidden>
+          <canvas id="live-gsr" data-label="GSR (adc)"></canvas>
+          <canvas id="live-ppg" data-label="PPG IR"></canvas>
+        </div>
+        <p class="hint">面談中は、相手から画面が見えないようにしてください。波形は初期状態で隠しています。</p>
+      </section>
+
+      <section class="panel">
+        <div class="row">
+          <h2>ふりかえり</h2>
+          <select id="session-list"><option value="">セッションを選択</option></select>
+          <button id="refresh" class="ghost">更新</button>
+        </div>
+        <div id="review" hidden>
+          <p id="review-meta" class="hint"></p>
+          <audio id="audio" controls preload="metadata"></audio>
+          <p class="hint">▲＝あなたの身体の反応、薄い橙の帯＝あなたの普段より高い状態が15秒以上続いた区間。身体の反応は緊張などの手がかりで、不快感の証明ではありません。</p>
+          <div id="review-charts">
+            <canvas id="rev-gsr" data-label="あなたの GSR"></canvas>
+            <canvas id="rev-ppg" data-label="あなたの PPG IR"></canvas>
+          </div>
+          <label class="hint"><input type="checkbox" id="hide-ai"> AI・生体の結果を隠して、先に自分で評価する</label>
+          <p class="hint">AIの目安は、<b>相手の発言</b>についてだけ表示します（ハラスメントの認定ではありません。docs/rubric_v1.md）。評価できるのも相手の発言とあなた自身の反応です。行をクリックするとその位置から再生します。</p>
+          <ol id="transcript"></ol>
+          <div id="unlinked-wrap" hidden>
+            <h3>発言と対応しないあなたの反応</h3>
+            <p class="hint">原因は分からない。気になる場合だけ評価してください。</p>
+            <ol id="unlinked"></ol>
+          </div>
+
+          <div id="export-panel" class="panel-inner">
+            <h3>相談用に書き出す</h3>
+            <p class="hint">「相談用に含める」にチェックした場面と、その<b>前後2分</b>の会話を、印刷できるHTMLにします。あなたの身体の記録だけを含め、相手の生体データは含めません。<b>自動では送信しません</b>。</p>
+            <div class="row">
+              <span>選択 <b id="export-count">0</b> 件</span>
+              <label><input type="checkbox" id="export-audio"> 音声を含める（相手の声も含まれます）</label>
+              <label><input type="checkbox" id="export-ai"> AIの目安を含める</label>
+              <button id="export-btn">書き出し</button>
+            </div>
+            <p id="export-msg" class="hint"></p>
+          </div>
+
+          <div id="consult-panel" class="panel-inner">
+            <h3>面談のあとで</h3>
+            <p class="hint">答えはあなたの感じ方のまま保存し、生体データやAIの結果で書き換えたり、聞き直したりしません。答えなくても構いません。相手には見えません。</p>
+            <fieldset id="fb-overall" class="choices">
+              <legend>今日の面談はどうでしたか</legend>
+              <label><input type="radio" name="fb-overall" value="fine"> 特に気になることはなかった</label>
+              <label><input type="radio" name="fb-overall" value="bothered"> 少し気になることがあった</label>
+              <label><input type="radio" name="fb-overall" value="want_consult"> 誰かに相談したい</label>
+              <label><input type="radio" name="fb-overall" value="skip"> 答えない</label>
+            </fieldset>
+            <label class="block">メモ（任意）<textarea id="fb-note" maxlength="1000" rows="3"></textarea></label>
+            <div class="row"><button id="fb-save">保存</button><span id="fb-msg" class="hint"></span></div>
+
+            <details id="desk-box">
+              <summary>相談窓口にレポートを送る（必要なときだけ）</summary>
+              <p class="hint">送るかどうかはあなたが決めます。送る内容は、上の答えとメモ、下のメッセージ、「相談用に含める」にチェックした場面とその前後2分です。
+                身体の記録はあなたの分だけで、相手の生体データは含めません。<b>送ったものはこの画面から取り消せません。</b></p>
+              <label class="block">相談窓口へのメッセージ（任意）<textarea id="desk-message" maxlength="1000" rows="3"></textarea></label>
+              <div class="row">
+                <span>場面 <b id="desk-count">0</b> 件</span>
+                <label><input type="checkbox" id="desk-audio"> 音声を含める（相手の声も含まれます）</label>
+                <label><input type="checkbox" id="desk-ai"> AIの目安を含める</label>
+                <button id="desk-preview" class="ghost">送る内容を確認</button>
+              </div>
+              <iframe id="desk-frame" title="送る内容のプレビュー" sandbox hidden></iframe>
+              <label id="desk-confirm-wrap" hidden><input type="checkbox" id="desk-confirm"> 内容を確認し、相談窓口に送ることに同意します</label>
+              <div class="row"><button id="desk-send" disabled>相談窓口に送る</button><span id="desk-msg" class="hint"></span></div>
+              <ul id="desk-sent" class="hint"></ul>
+            </details>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="common.js"></script>
+  <script src="me.js"></script>
+  <script src="consult.js"></script>
+</body>
+</html>

@@ -4,13 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
-import time
 from collections.abc import Callable
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from .analysis.classifier import Classifier
@@ -23,35 +20,23 @@ from .analysis.pipeline import (
     transcribe_session,
 )
 from .analysis.prosody import relative_loudness
-from .export.context import DEFAULT_CONTEXT_MS, MAX_CONTEXT_MS, FixedWindowSelector
-from .export.report import ExportError, ExportRequest, build_report
 from .storage import SessionStore
 from .transcription import Transcriber, with_speaker
 
 log = logging.getLogger(__name__)
 
-JobKind = Literal["transcribe", "classify"]
+JobKind = Literal["transcribe", "classify", "analyze"]
+JOB_KINDS: tuple[str, ...] = ("transcribe", "classify", "analyze")
 
 
 class SpeakerUpdate(BaseModel):
     speaker: Literal["A", "B"] | None
 
 
-class SelfReport(BaseModel):
-    answer: Literal["discomfort", "no_discomfort", "unsure"] | None
-    by: Literal["A", "B"]
-    note: str | None = Field(default=None, max_length=500)
-
-
-class ExportBody(BaseModel):
-    by: Literal["A", "B"]
-    scenes: list[str] = Field(min_length=1, max_length=100)
-    include_audio: bool = False
-    include_ai: bool = False
-    context_ms: int = Field(default=DEFAULT_CONTEXT_MS, ge=0, le=MAX_CONTEXT_MS)
-
-
-SELF_REPORT_KEY_RE = re.compile(r"^(seg:\d{1,6}|rx:[AB]:\d{1,9})$")
+class AnalyzeBody(BaseModel):
+    use_ai: bool = Field(
+        default=False, description="Send the transcript text to Gemini. Only when the participants opted in."
+    )
 
 
 def with_recomputed_loudness(transcript: dict) -> dict:
@@ -87,12 +72,12 @@ class AnalysisService:
         self._jobs: dict[tuple[str, str], dict] = {}
 
     def jobs_for(self, session_id: str) -> dict:
-        return {kind: self._jobs.get((session_id, kind)) for kind in ("transcribe", "classify")}
+        return {kind: self._jobs.get((session_id, kind)) for kind in JOB_KINDS}
 
     def _start_job(self, session_id: str, kind: JobKind, work: Callable[[], dict], summary: Callable[[dict], dict]) -> dict:
         key = (session_id, kind)
-        if (self._jobs.get(key) or {}).get("state") == "running":
-            raise HTTPException(409, f"{kind} already running")
+        if any((self._jobs.get((session_id, k)) or {}).get("state") == "running" for k in JOB_KINDS):
+            raise HTTPException(409, "another analysis is already running for this session")
         self._jobs[key] = {"state": "running"}
 
         async def run() -> None:
@@ -130,6 +115,36 @@ class AnalysisService:
                 work,
                 lambda t: {"segments": len(t["segments"]), "diarization": t["diarization"]},
             )
+
+        @r.post("/analyze", status_code=202)
+        async def analyze(session_id: str, body: AnalyzeBody) -> dict:
+            """One button: transcribe + diarize + fuse, then (opt-in) Gemini + fuse again."""
+            store = self._store(session_id)
+            if self._is_recording(session_id):
+                raise HTTPException(409, "stop the session before transcribing")
+            try:
+                audio_offset_ms(store)
+            except AnalysisError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            classifier = None
+            if body.use_ai:
+                try:
+                    classifier = self._classifier_factory()
+                except Exception as exc:
+                    raise HTTPException(409, f"AI classifier unavailable: {exc}") from exc
+
+            def work() -> dict:
+                transcript = transcribe_session(store, self._transcriber, self._diarizer_factory())
+                if transcript["segments"]:  # silence: nothing to fuse or classify, not an error
+                    fuse_session(store)
+                analysis = _classify_then_fuse(store, classifier) if classifier and transcript["segments"] else None
+                return {
+                    "segments": len(transcript["segments"]),
+                    "diarization": transcript["diarization"],
+                    "ai": None if analysis is None else {"engine": analysis["engine"], "candidates": len(analysis["candidates"])},
+                }
+
+            return self._start_job(session_id, "analyze", work, lambda summary: summary)
 
         @r.post("/classify", status_code=202)
         async def classify(session_id: str) -> dict:
@@ -173,44 +188,12 @@ class AnalysisService:
 
         @r.post("/fuse")
         def fuse_now(session_id: str) -> dict:
+            """Counts only: the result holds both people's body data, which only each person may see."""
             try:
-                return fuse_session(self._store(session_id))
+                result = fuse_session(self._store(session_id))
+                return {"rows": len(result["rows"]), "unlinked": len(result["unlinked_reactions"])}
             except AnalysisError as exc:
                 raise HTTPException(409, str(exc)) from exc
-
-        @r.put("/self-report/{key}")
-        def self_report(session_id: str, key: str, body: SelfReport) -> dict:
-            if not SELF_REPORT_KEY_RE.fullmatch(key):
-                raise HTTPException(422, "key must be seg:<id> or rx:<A|B>:<ms>")
-            store = self._store(session_id)
-            current = store.read_json("self_report.json") or {}
-            if body.answer is None:
-                updated = {k: v for k, v in current.items() if k != key}
-            else:
-                entry = {"answer": body.answer, "by": body.by, "updated_unix_ms": int(time.time() * 1000)}
-                if body.note:
-                    entry["note"] = body.note
-                updated = {**current, key: entry}
-            store.write_json("self_report.json", updated)
-            return updated
-
-        @r.post("/export", response_class=HTMLResponse)
-        def export(session_id: str, body: ExportBody) -> HTMLResponse:
-            store = self._store(session_id)
-            if any(not SELF_REPORT_KEY_RE.fullmatch(k) for k in body.scenes):
-                raise HTTPException(422, "scenes must be seg:<id> or rx:<A|B>:<ms>")
-            req = ExportRequest(body.by, tuple(body.scenes), body.include_audio, body.include_ai)
-            try:
-                html, summary = build_report(store, req, FixedWindowSelector(body.context_ms))
-            except ExportError as exc:
-                raise HTTPException(409, str(exc)) from exc
-            name = f"{summary['created_unix_ms']}-{body.by}"
-            out_dir = store.dir / "exports"
-            out_dir.mkdir(exist_ok=True)
-            (out_dir / f"{name}.html").write_text(html, encoding="utf-8")
-            store.write_json(f"exports/{name}.json", summary)
-            filename = f"{session_id}-{name}.html"
-            return HTMLResponse(html, headers={"Content-Disposition": f'attachment; filename="{filename}"'})
 
         return r
 

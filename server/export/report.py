@@ -4,7 +4,8 @@ Rules (PROJECT_SPEC §10, AGENTS.md):
 - Only the scenes the person chose, each with its surrounding conversation and timestamps.
 - Only the REQUESTER's own physiology. The other participant's health data is never included.
 - AI levels are optional and always labelled as a reference, not a finding.
-- Nothing is sent anywhere. The file is handed to the person, who decides what to do with it.
+- Nothing is sent from here. The person downloads the file, or sends it to the desk themselves
+  (server/consult.py), after seeing a preview.
 """
 
 from __future__ import annotations
@@ -48,6 +49,15 @@ class ExportRequest:
     scenes: tuple[str, ...]
     include_audio: bool
     include_ai: bool
+
+
+@dataclass(frozen=True)
+class Cover:
+    """What the person wrote after the meeting. Shown first, in their own words."""
+
+    overall_label: str | None = None
+    feedback_note: str | None = None
+    message: str | None = None
 
 
 def _sha256(path: Path) -> str | None:
@@ -123,10 +133,11 @@ def _reaction_text(r: dict) -> str:
         parts.append(f"普段の脈と比べて z={r['hr_z']}")
     if r.get("hr_recovery_s") is not None:
         parts.append(f"脈が戻るまで {r['hr_recovery_s']} 秒")
+    if "gsr_settling" in r.get("quality", []):
+        parts.append("センサーを付け直した直後（値が落ち着く前）")
     if "ppg_poor" in r.get("quality", []):
         parts.append("脈は測定不良")
-    if r.get("simultaneous"):
-        parts.append("相手も同時に反応（外部要因の可能性）")
+    # whether the other person reacted too is their body data: never in this person's record
     return "、".join(parts) or "反応あり"
 
 
@@ -149,6 +160,7 @@ h1{font-size:20px}h2{font-size:16px;border-bottom:1px solid #ccd;padding-bottom:
 table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px solid #e4e7ec;padding:4px 6px;vertical-align:top;text-align:left}
 tr.anchor td{background:#fff4e5}.muted{color:#667085;font-size:12px}code{font-size:11px;word-break:break-all}
 audio{width:100%;margin:6px 0}
+blockquote{white-space:pre-wrap;border-left:3px solid #ccd;margin:4px 0 12px;padding:4px 12px}
 @media print{audio{display:none}.noprint{display:none}}
 """
 
@@ -209,23 +221,55 @@ def _range_html(idx: int, rng: Range, ctx: dict, req: ExportRequest, store: Sess
     )
 
 
+PROFILE_REFERENCE = {"rest": "面談冒頭の安静区間", "session": "この会話全体"}
+
+
 def _profile_html(by: str, profile: dict | None) -> str:
     if not profile or profile.get("hr_median_bpm") is None:
         return ""
     spread = f"（ばらつき ±{profile['hr_spread_bpm']}）" if profile.get("hr_spread_bpm") is not None else ""
-    return f"<p class=muted>{escape(by)}さんの普段の値（この会話全体の中央値）: 脈 {profile['hr_median_bpm']} bpm{spread}</p>"
+    ref = PROFILE_REFERENCE.get(profile.get("reference"), "この会話全体")
+    return f"<p class=muted>{escape(by)}さんの普段の値（{ref}の中央値）: 脈 {profile['hr_median_bpm']} bpm{spread}</p>"
 
 
-def build_report(store: SessionStore, req: ExportRequest, selector: ContextSelector) -> tuple[str, dict]:
-    if req.by not in ("A", "B"):
-        raise ExportError("by must be A or B")
-    manifest = store.read_json("manifest.json") or {}
+def _cover_html(cover: Cover | None) -> str:
+    if cover is None:
+        return ""
+    items = []
+    if cover.overall_label:
+        items.append(f"<p>面談後のふりかえり: <b>{escape(cover.overall_label)}</b></p>")
+    if cover.feedback_note:
+        items.append(f"<p>ふりかえりのメモ:</p><blockquote>{escape(cover.feedback_note)}</blockquote>")
+    if cover.message:
+        items.append(f"<p>相談窓口へのメッセージ:</p><blockquote>{escape(cover.message)}</blockquote>")
+    return "<h2>本人が書いたこと</h2>" + "".join(items) if items else ""
+
+
+def _scene_ranges(store: SessionStore, req: ExportRequest, selector: ContextSelector, manifest: dict) -> tuple[list, list]:
+    """No scenes is allowed only for a desk report (the person's own words, no conversation)."""
     transcript = store.read_json("transcript.json")
+    if not req.scenes:
+        return [], (transcript or {}).get("segments") or []
     if not transcript or not transcript.get("segments"):
         raise ExportError("文字起こしがありません")
     segments = transcript["segments"]
     duration_ms = (manifest.get("stop_unix_ms") or manifest["start_unix_ms"]) - manifest["start_unix_ms"]
-    ranges = selector.select(anchors_for(req, segments), segments, max(duration_ms, max(s["end_ms"] for s in segments)))
+    end = max(duration_ms, max(s["end_ms"] for s in segments))
+    return selector.select(anchors_for(req, segments), segments, end), segments
+
+
+def build_report(
+    store: SessionStore, req: ExportRequest, selector: ContextSelector, cover: Cover | None = None
+) -> tuple[str, dict]:
+    if req.by not in ("A", "B"):
+        raise ExportError("by must be A or B")
+    if not req.scenes and cover is None:
+        raise ExportError("場面を1つ以上選んでください")
+    manifest = store.read_json("manifest.json") or {}
+    if "start_unix_ms" not in manifest:
+        raise ExportError("セッションの記録が不完全です")
+    ranges, segments = _scene_ranges(store, req, selector, manifest)
+    transcript = store.read_json("transcript.json") or {}
     ctx = {
         "start_unix_ms": manifest["start_unix_ms"],
         "segments": segments,
@@ -248,7 +292,8 @@ def build_report(store: SessionStore, req: ExportRequest, selector: ContextSelec
         + ("AIの「段階」は厚生労働省のパワハラの類型に照らした目安で、ハラスメントの認定ではありません。" if req.include_ai else "")
         + "身体の記録は緊張などの手がかりで、不快感の証明ではありません。相手の身体のデータは含めていません。"
         "話者・文字起こしは自動処理のため、誤りを含むことがあります（録音が正です）。</div>"
-        + _profile_html(req.by, profile)
+        + _cover_html(cover)
+        + (_profile_html(req.by, profile) if ranges else "")
         + "".join(_range_html(i + 1, r, ctx, req, store) for i, r in enumerate(ranges))
         + "<h2>元データとの照合用</h2><p class=muted>元の記録ファイルの SHA-256。改変されていないことの確認に使えます。</p><ul>"
         + "".join(f"<li>{escape(n)}: <code>{h or '（なし）'}</code></li>" for n, h in hashes.items())

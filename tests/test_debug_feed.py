@@ -17,7 +17,7 @@ def make_client(tmp_path, **kw):
         recorder_factory=None,
         transcriber=StaticTranscriber([]),
         diarizer_factory=lambda: None,
-        **kw,
+        **{"debug_screen": True, **kw},
     )
     return TestClient(app)
 
@@ -51,7 +51,7 @@ def test_every_record_reaches_the_debug_screen(client):
     assert message["device_id"] == "A"
     assert message["boot_id"] == "A-1"
     assert message["records"] == [GSR, SIGN]
-    assert message["reply"] == {"ok": True, "n": 2, "led": 0}
+    assert message["reply"] == {"ok": True, "n": 2}
     assert json.loads(message["raw"])["records"] == [GSR, SIGN]
     assert message["warnings"] == []
     assert isinstance(message["recv_unix_ms"], int)
@@ -208,3 +208,13 @@ def test_debug_page_is_served(client):
     response = client.get("/debug.html")
     assert response.status_code == 200
     assert "debug.js" in response.text
+
+
+def test_debug_screen_is_off_unless_enabled(tmp_path):
+    with (
+        make_client(tmp_path, debug_screen=False) as c,
+        pytest.raises(WebSocketDisconnect) as exc,
+        c.websocket_connect("/ws/debug") as ws,
+    ):
+        ws.receive_json()
+    assert exc.value.code == 4403

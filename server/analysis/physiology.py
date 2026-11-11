@@ -9,12 +9,19 @@ that must be tuned on real recordings (docs/TASKS.md Phase 5).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from ..stats import GSR_SATURATION_HIGH, GSR_SATURATION_LOW, PPG_FINGER_OFF_IR
 from .baseline import PersonState, mean_z, person_state
+from .gsr_quality import (
+    crosses_recontact,
+    gsr_jump_mask,
+    gsr_off_mask,
+    nan_moving_average,
+    recontact_times,
+)
 
 # Grove GSR: higher ADC = higher skin resistance = LOWER conductance, so arousal lowers ADC.
 # Flip here if the member's wiring turns out to report the opposite direction.
@@ -35,6 +42,7 @@ PPG_MIN_VALID_FRACTION = 0.7
 # Pulse-only reactions (no GSR event): pulse rises ~5-15 s after a stimulus, so the onset is
 # estimated this long before the start of the "higher than usual" stretch.
 HR_ONLY_LEAD_S = 10.0
+GSR_SETTLE_S = 30.0  # reactions this soon after the fingers were put back are marked, not dropped
 HR_ONLY_MERGE_S = 15.0  # a GSR event this close to the stretch already covers it
 
 
@@ -97,14 +105,22 @@ def _window(t: np.ndarray, x: np.ndarray, a: float, b: float) -> np.ndarray:
 
 
 # ---------- GSR ---------------------------------------------------------------
+def gsr_unusable(adc: np.ndarray) -> np.ndarray:
+    """Saturated, the off-skin ceiling, or contact jumps (gsr_quality). Left out, never filled in:
+    filling them with the median made a step that the detector could read as a reaction."""
+    with np.errstate(invalid="ignore"):
+        saturated = (adc <= GSR_SATURATION_LOW) | (adc >= GSR_SATURATION_HIGH)
+    return saturated | gsr_off_mask(adc, GSR_HZ) | gsr_jump_mask(adc, GSR_HZ)
+
+
 def gsr_signal(gsr: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Arousal-signed, smoothed GSR on a 10 Hz grid. NaN where there is no usable skin signal."""
     t, adc = _grid(gsr["t"], gsr["adc"], GSR_HZ)
     if t.size == 0:
         return t, adc
-    saturated = (adc <= GSR_SATURATION_LOW) | (adc >= GSR_SATURATION_HIGH)
     s = GSR_AROUSAL_SIGN * adc
-    s[saturated] = np.nan
-    return t, _moving_average(np.nan_to_num(s, nan=np.nanmedian(s) if np.any(~np.isnan(s)) else 0), GSR_HZ)
+    s[gsr_unusable(adc)] = np.nan
+    return t, nan_moving_average(s, GSR_HZ)
 
 
 def gsr_scores(t: np.ndarray, s: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -135,7 +151,9 @@ def _recovery(t: np.ndarray, s: np.ndarray, onset: float, amp: float) -> float |
     after = (t >= onset + GSR_LATENCY_MIN_S) & (t <= onset + GSR_LATENCY_MAX_S)
     if not np.any(after):
         return None
-    peak_t = t[after][np.argmax(s[after])]
+    if np.all(np.isnan(s[after])):
+        return None
+    peak_t = t[after][np.nanargmax(s[after])]
     later = (t > peak_t) & (t <= peak_t + RECOVERY_CAP_S)
     below = np.nonzero(s[later] <= base + amp / 2)[0]
     return float(t[later][below[0]] - peak_t) if below.size else None
@@ -232,15 +250,26 @@ def _ppg_poor(ppg_t: np.ndarray, ppg_ok: np.ndarray, onset: float) -> bool:
     return valid.size == 0 or valid.mean() < PPG_MIN_VALID_FRACTION
 
 
+def _without_recontact_eda(state: PersonState, t: np.ndarray, s: np.ndarray) -> PersonState:
+    """EDA levels are compared only within one continuous wearing (gsr_quality.recontact_times)."""
+    recontacts = recontact_times(t, s) if t.size else []
+    kept = tuple(
+        p for p in state.periods
+        if p.signal != "eda" or not crosses_recontact(p.start_ms / 1000, p.end_ms / 1000, recontacts)
+    )
+    return replace(state, periods=kept)
+
+
 def person_physiology(person: str, series: dict, rest_ms: tuple[int, int] | None = None) -> PersonPhysiology:
     t, s = gsr_signal(series["gsr"])
     grid, hr, _contact = pulse_rate(series["ppg"])
     rest_s = None if rest_ms is None else (rest_ms[0] / 1000, rest_ms[1] / 1000)
-    state = person_state(person, t, s, grid, hr, rest_s)
+    state = _without_recontact_eda(person_state(person, t, s, grid, hr, rest_s), t, s)
     ppg_t = np.asarray(series["ppg"]["t"], dtype=float) / 1000
     ppg_ok = np.asarray(series["ppg"]["ir"], dtype=float) >= PPG_FINGER_OFF_IR
     out = []
     events = gsr_events(t, s)
+    recontacts = recontact_times(t, s) if t.size else []
     for onset, z, amp, rec in events:
         poor = _ppg_poor(ppg_t, ppg_ok, onset)
         delta, hr_rec = (None, None) if poor or not grid.size else hr_change(grid, hr, onset)
@@ -254,7 +283,8 @@ def person_physiology(person: str, series: dict, rest_ms: tuple[int, int] | None
                 hr_delta_bpm=delta,
                 hr_recovery_s=hr_rec,
                 hr_sustained=None if delta is None else delta >= HR_SUSTAINED_BPM,
-                quality=("ppg_poor",) if poor else (),
+                quality=(("ppg_poor",) if poor else ())
+                + (("gsr_settling",) if any(0 <= onset - r <= GSR_SETTLE_S for r in recontacts) else ()),
                 hr_z=None if poor else mean_z(state.hr_t, state.hr_z, onset + HR_POST_START_S, onset + HR_POST_END_S),
             )
         )
@@ -293,8 +323,12 @@ def coverage(series: dict) -> dict:
     """How much usable signal exists, so 'no reaction' is never confused with 'no data'."""
     gsr_n, ppg = len(series["gsr"]["t"]), series["ppg"]
     contact = np.asarray(ppg["ir"], dtype=float) >= PPG_FINGER_OFF_IR if ppg["ir"] else np.array([])
+    _, adc = _grid(series["gsr"]["t"], series["gsr"]["adc"], GSR_HZ)
+    graded = adc[~np.isnan(adc)] if adc.size else adc
+    off = gsr_unusable(graded) if graded.size else graded
     return {
         "gsr_samples": gsr_n,
+        "gsr_unusable_ratio": None if graded.size == 0 else round(float(off.mean()), 3),
         "ppg_samples": len(ppg["t"]),
         "ppg_contact_ratio": None if contact.size == 0 else round(float(contact.mean()), 3),
         "usable": gsr_n >= GSR_HZ * 30,

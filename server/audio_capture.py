@@ -7,10 +7,9 @@ import queue
 import threading
 import time
 import wave
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 log = logging.getLogger(__name__)
 
@@ -47,11 +46,6 @@ class Recorder(Protocol):
     def stop(self) -> AudioMeta: ...
 
 
-@runtime_checkable
-class LevelSource(Protocol):
-    def set_level_listener(self, listener: Callable[[bytes], None]) -> None: ...
-
-
 class MicRecorder:
     """Records the default (or given) input device until stop()."""
 
@@ -65,11 +59,6 @@ class MicRecorder:
         self._writer: threading.Thread | None = None
         self._device_name: str | None = None
         self._error: str | None = None
-        self._level_listener: Callable[[bytes], None] | None = None
-
-    def set_level_listener(self, listener: Callable[[bytes], None]) -> None:
-        """Called with each audio block from the writer thread, not the realtime callback."""
-        self._level_listener = listener
 
     def start(self) -> None:
         import sounddevice as sd  # imported lazily so tests/servers without audio still load
@@ -104,19 +93,9 @@ class MicRecorder:
                 while (chunk := self._queue.get()) is not None:
                     wav.writeframes(chunk)
                     self._frames += len(chunk) // (SAMPLE_WIDTH_BYTES * CHANNELS)
-                    self._notify_level(chunk)
         except OSError as exc:
             self._error = f"wav write failed: {exc}"
             log.exception("wav writer failed")
-
-    def _notify_level(self, chunk: bytes) -> None:
-        if self._level_listener is None:
-            return
-        try:
-            self._level_listener(chunk)
-        except Exception:  # the LED is optional; the recording must survive it
-            log.exception("level listener failed; live voice sign disabled")
-            self._level_listener = None
 
     def stop(self) -> AudioMeta:
         stop_ms = int(time.time() * 1000)

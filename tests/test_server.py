@@ -35,6 +35,9 @@ class FakeRecorder:
         return AudioMeta(self.path.name, 16000, self.start_ms, self.start_ms + 100, 1600, "fake")
 
 
+TOKENS = {"A": "token-a", "B": "token-b"}
+
+
 @pytest.fixture
 def client(tmp_path):
     transcriber = StaticTranscriber([Segment(0.0, 1.5, "何回説明すれば分かる？"), Segment(3.0, 4.0, "すみません")])
@@ -44,6 +47,7 @@ def client(tmp_path):
         transcriber=transcriber,
         diarizer_factory=lambda: None,
         classifier_factory=lambda: StaticClassifier({0: 2}),
+        person_tokens=TOKENS,
     )
     with TestClient(app) as c:
         c.data_dir = tmp_path
@@ -75,9 +79,9 @@ def test_a_and_b_with_identical_values_are_stored_separately(client):
     assert start(client, session_id="t1").status_code == 200
     with client.websocket_connect("/ws/device/A") as a, client.websocket_connect("/ws/device/B") as b:
         a.send_text(envelope("A", [0, 1, 2]))
-        assert a.receive_json() == {"ok": True, "n": 3, "led": 0}
+        assert a.receive_json() == {"ok": True, "n": 3}
         b.send_text(envelope("B", [0, 1]))
-        assert b.receive_json() == {"ok": True, "n": 2, "led": 0}
+        assert b.receive_json() == {"ok": True, "n": 2}
     manifest = client.post("/api/sessions/stop").json()
     assert manifest["devices"]["A"]["counts"] == {"gsr": 3}
     assert manifest["devices"]["B"]["counts"] == {"gsr": 2}
@@ -127,8 +131,8 @@ def test_reconnect_with_gap_is_measured(client):
         a.receive_json()
     manifest = client.post("/api/sessions/stop").json()
     assert manifest["devices"]["A"]["missing"] == 2
-    timeline = client.get("/api/sessions/t3/timeline").json()
-    ts = timeline["devices"]["A"]["gsr"]["t"]
+    timeline = client.get("/api/me/A/sessions/t3/timeline", headers={"X-Person-Token": TOKENS["A"]}).json()
+    ts = timeline["device"]["gsr"]["t"]
     assert ts == sorted(ts) and len(ts) == 5
 
 
@@ -189,7 +193,8 @@ def test_classify_flags_candidates_and_swap_speakers(client):
 
     assert client.post("/api/sessions/t8/classify").status_code == 202
     assert wait_job(client, "t8", "classify")["state"] == "done"
-    analysis = client.get("/api/sessions/t8/timeline").json()["analysis"]
+    # segment 0 is now spoken by B, so it is A who heard it and may see the AI's reading of it
+    analysis = client.get("/api/me/A/sessions/t8/timeline", headers={"X-Person-Token": TOKENS["A"]}).json()["analysis"]
     assert analysis["candidates"] == [0]
     assert analysis["candidate_level"] == 2
     assert analysis["missing_segment_ids"] == []
@@ -238,20 +243,24 @@ def test_fusion_runs_after_transcribe_and_self_report_roundtrip(client):
     client.post("/api/sessions/stop")
     client.post("/api/sessions/t9/transcribe")
     wait_job(client, "t9", "transcribe")
-    tl = client.get("/api/sessions/t9/timeline").json()
+    me = {"X-Person-Token": TOKENS["B"]}
+    tl = client.get("/api/me/B/sessions/t9/timeline", headers=me).json()
     assert tl["candidates"]["ai_available"] is False
     assert tl["candidates"]["coverage"]["B"]["usable"] is False  # no sensor data in this test
     assert client.post("/api/sessions/t9/fuse").status_code == 200
 
-    r = client.put("/api/sessions/t9/self-report/seg:0", json={"answer": "discomfort", "by": "B"})
-    assert r.json()["seg:0"]["answer"] == "discomfort"
-    r = client.put("/api/sessions/t9/self-report/rx:B:1500", json={"answer": "unsure", "by": "B"})
+    url = "/api/me/B/sessions/t9/self-report/"
+    r = client.put(url + "seg:0", json={"answer": "discomfort"}, headers=me)
+    assert r.json()["seg:0"]["answer"] == "discomfort" and r.json()["seg:0"]["by"] == "B"
+    r = client.put(url + "rx:B:1500", json={"answer": "unsure"}, headers=me)
     assert set(r.json()) == {"seg:0", "rx:B:1500"}
-    r = client.put("/api/sessions/t9/self-report/seg:0", json={"answer": None, "by": "B"})
+    r = client.put(url + "seg:0", json={"answer": None}, headers=me)
     assert set(r.json()) == {"rx:B:1500"}
-    assert client.put("/api/sessions/t9/self-report/../x", json={"answer": "unsure", "by": "B"}).status_code != 200
-    assert client.put("/api/sessions/t9/self-report/seg:abc", json={"answer": "unsure", "by": "B"}).status_code == 422
-    assert client.put("/api/sessions/t9/self-report/seg:0", json={"answer": "bad", "by": "B"}).status_code == 422
+    assert client.put(url + "../x", json={"answer": "unsure"}, headers=me).status_code != 200
+    assert client.put(url + "seg:abc", json={"answer": "unsure"}, headers=me).status_code == 422
+    assert client.put(url + "seg:0", json={"answer": "bad"}, headers=me).status_code == 422
+    assert client.put(url + "rx:A:1500", json={"answer": "unsure"}, headers=me).status_code == 403
+    assert client.put(url + "seg:0", json={"answer": "unsure"}).status_code == 401
 
 
 def test_mark_baseline_end(client):
@@ -261,3 +270,75 @@ def test_mark_baseline_end(client):
     assert b["start_ms"] == 0 and b["end_ms"] >= 0
     manifest = client.post("/api/sessions/stop").json()
     assert manifest["baseline"] == b
+
+
+def test_v2_sign_records_are_accepted_but_not_stored(client):
+    """Protocol v3 withdrew the LED; a v2 sender's sign records must not break or leak into storage."""
+    assert start(client, session_id="t-sign").status_code == 200
+    with client.websocket_connect("/ws/device/A") as a:
+        a.send_text(
+            json.dumps(
+                {
+                    "v": 2,
+                    "device_id": "A",
+                    "boot_id": "A-1",
+                    "records": [
+                        {"type": "gsr", "seq": 0, "device_ms": 0, "adc": 500},
+                        {"type": "sign", "seq": 1, "device_ms": 10, "source": "button"},
+                    ],
+                }
+            )
+        )
+        reply = a.receive_json()
+    assert reply == {"ok": True, "n": 2}
+    client.post("/api/sessions/stop")
+    rows = (client.data_dir / "t-sign" / "sensor_A.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(r)["type"] for r in rows] == ["gsr"]
+    assert not (client.data_dir / "t-sign" / "live_signals.jsonl").exists()
+
+
+def test_one_button_analysis_runs_everything(client):
+    assert start(client, session_id="t-all", record_audio=True).status_code == 200
+    client.post("/api/sessions/stop")
+    r = client.post("/api/sessions/t-all/analyze", json={"use_ai": True})
+    assert r.status_code == 202, r.text
+    job = wait_job(client, "t-all", "analyze")
+    assert job["state"] == "done" and job["segments"] == 2 and job["ai"]["candidates"] >= 1
+    assert (client.data_dir / "t-all" / "analysis.json").exists()
+    assert (client.data_dir / "t-all" / "candidates.json").exists()
+
+
+def test_one_button_without_ai_never_calls_the_classifier(tmp_path):
+    def no_classifier():
+        raise AssertionError("must not be built without opt-in")
+
+    app = create_app(
+        data_dir=tmp_path,
+        recorder_factory=FakeRecorder,
+        transcriber=StaticTranscriber([Segment(0, 1, "x")]),
+        diarizer_factory=lambda: None,
+        classifier_factory=no_classifier,
+    )
+    with TestClient(app) as c:
+        c.post("/api/sessions", json={"session_id": "n1", "record_audio": True, "consent_confirmed": True})
+        c.post("/api/sessions/stop")
+        assert c.post("/api/sessions/n1/analyze", json={"use_ai": False}).status_code == 202
+        job = wait_job(c, "n1", "analyze")
+        assert job["state"] == "done" and job["ai"] is None
+        assert not (tmp_path / "n1" / "analysis.json").exists()
+
+
+def test_one_button_on_silence_finishes_without_error(tmp_path):
+    app = create_app(
+        data_dir=tmp_path,
+        recorder_factory=FakeRecorder,
+        transcriber=StaticTranscriber([]),
+        diarizer_factory=lambda: None,
+        classifier_factory=lambda: StaticClassifier({}),
+    )
+    with TestClient(app) as c:
+        c.post("/api/sessions", json={"session_id": "q1", "record_audio": True, "consent_confirmed": True})
+        c.post("/api/sessions/stop")
+        c.post("/api/sessions/q1/analyze", json={"use_ai": True})
+        job = wait_job(c, "q1", "analyze")
+        assert job["state"] == "done" and job["segments"] == 0 and job["ai"] is None

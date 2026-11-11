@@ -5,14 +5,18 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .audio_capture import LevelSource, Recorder
-from .live.controller import LiveController
-from .live.detectors import block_dbfs
-from .schemas import DEVICE_IDS, PROTOCOL_VERSION, DeviceEnvelope, GsrRecord, SignRecord, record_to_dict
+from .audio_capture import Recorder
+from .schemas import (
+    DEVICE_IDS,
+    PROTOCOL_VERSION,
+    DeviceEnvelope,
+    SignRecord,
+    record_to_dict,
+)
 from .stats import DeviceStats
 from .storage import SessionStore, validate_session_id
 
@@ -35,7 +39,6 @@ class ActiveSession:
     start_unix_ms: int
     store: SessionStore
     recorder: Recorder | None
-    live: LiveController
 
 
 class SessionManager:
@@ -50,13 +53,7 @@ class SessionManager:
     def active(self) -> ActiveSession | None:
         return self._active
 
-    def start(
-        self,
-        session_id: str | None,
-        record_audio: bool,
-        note: str | None,
-        body_led_people: Iterable[str] = (),
-    ) -> ActiveSession:
+    def start(self, session_id: str | None, record_audio: bool, note: str | None) -> ActiveSession:
         with self._lock:
             if self._active is not None:
                 raise SessionError(f"session {self._active.session_id} is already running")
@@ -66,15 +63,11 @@ class SessionManager:
                 store.create()
             except FileExistsError as exc:
                 raise SessionError(f"session {sid} already exists") from exc
-            opted_in = tuple(body_led_people)
-            live = LiveController(opted_in, store.append_live_signal)
             recorder = None
             if record_audio:
                 if self._recorder_factory is None:
                     raise SessionError("audio recording is disabled on this server")
                 recorder = self._recorder_factory(store.dir / "audio.wav")
-                if isinstance(recorder, LevelSource):
-                    recorder.set_level_listener(lambda chunk: live.observe_level(block_dbfs(chunk), now_ms()))
                 recorder.start()
             start = now_ms()
             store.write_json(
@@ -87,11 +80,10 @@ class SessionManager:
                     "record_audio": record_audio,
                     "consent_confirmed": True,
                     "note": note,
-                    "live": {"body_opt_in_at_start": {d: d in opted_in for d in DEVICE_IDS}},
                 },
             )
             self._stats = {d: DeviceStats(d) for d in DEVICE_IDS}
-            self._active = ActiveSession(sid, start, store, recorder, live)
+            self._active = ActiveSession(sid, start, store, recorder)
             log.info("session %s started (audio=%s)", sid, record_audio)
             return self._active
 
@@ -132,7 +124,7 @@ class SessionManager:
         rows = []
         for record in envelope.records:
             stats = stats.observe(envelope.boot_id, record, recv_ms)
-            if isinstance(record, SignRecord):  # kept only in live_signals.jsonl (spec §7.5)
+            if isinstance(record, SignRecord):  # v2 senders may still send these; no longer used (protocol v3)
                 continue
             rows.append(
                 {
@@ -146,37 +138,7 @@ class SessionManager:
         active = self._active
         if active is not None:
             active.store.append_sensor(envelope.device_id, rows)
-            self._feed_live(active.live, envelope, stats, recv_ms)
         return rows
-
-    @staticmethod
-    def _feed_live(live: LiveController, envelope: DeviceEnvelope, stats: DeviceStats, recv_ms: int) -> None:
-        offset = stats.clock_offset_ms or 0
-        for record in envelope.records:
-            if isinstance(record, GsrRecord):
-                age_ms = recv_ms - (record.device_ms + offset)
-                live.observe_gsr(envelope.device_id, envelope.boot_id, record.adc, age_ms, recv_ms)
-            elif isinstance(record, SignRecord):
-                age_ms = recv_ms - (record.device_ms + offset)
-                live.observe_sign(envelope.device_id, record.source, age_ms, recv_ms)
-
-    def _require_live(self) -> LiveController:
-        active = self._active
-        if active is None:
-            raise SessionError("no session is running")
-        return active.live
-
-    def press_button(self, person: str) -> dict:
-        t = now_ms()
-        live = self._require_live()
-        live.press_button(person, t)
-        return live.public_state(t)
-
-    def set_body_opt_in(self, person: str, enabled: bool) -> dict:
-        t = now_ms()
-        live = self._require_live()
-        live.set_body_opt_in(person, enabled, t)
-        return live.public_state(t)
 
     def status(self) -> dict:
         t = now_ms()
@@ -192,13 +154,7 @@ class SessionManager:
                 "recording_audio": active.recorder is not None,
             },
             "devices": {d: s.summary(t) for d, s in self._stats.items()},
-            "live": None if active is None else active.live.public_state(t),
         }
-
-    def led_for(self, device_id: str) -> int:
-        """LEDs to light on this device. Only the count, as for everyone else."""
-        active = self._active
-        return 0 if active is None else active.live.public_state(now_ms())["led"][device_id]
 
     def clock_offset(self, device_id: str) -> int | None:
         return self._stats[device_id].clock_offset_ms

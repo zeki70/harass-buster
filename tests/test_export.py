@@ -105,15 +105,19 @@ def test_unknown_scene_rejected(store):
 
 def test_export_endpoint_saves_copy(store, tmp_path):
     app = create_app(data_dir=tmp_path, recorder_factory=None, transcriber=StaticTranscriber([]),
-                     diarizer_factory=lambda: None, classifier_factory=lambda: StaticClassifier())
+                     diarizer_factory=lambda: None, classifier_factory=lambda: StaticClassifier(),
+                     person_tokens={"A": "ta", "B": "tb"})
+    me = {"X-Person-Token": "tb"}
     with TestClient(app) as c:
-        r = c.post("/api/sessions/ex1/export", json={"by": "B", "scenes": ["seg:4"]})
+        r = c.post("/api/me/B/sessions/ex1/export", json={"scenes": ["seg:4"]}, headers=me)
         assert r.status_code == 200
         assert "attachment" in r.headers["content-disposition"]
         assert "会話の記録" in r.text
         assert len(list((store.dir / "exports").glob("*.html"))) == 1
-        assert c.post("/api/sessions/ex1/export", json={"by": "B", "scenes": ["rx:A:300000"]}).status_code == 409
-        assert c.post("/api/sessions/ex1/export", json={"by": "B", "scenes": ["../x"]}).status_code == 422
-        assert c.post("/api/sessions/ex1/export", json={"by": "B", "scenes": []}).status_code == 422
-        r = c.put("/api/sessions/ex1/self-report/seg:5", json={"answer": "unsure", "by": "B", "note": "メモ"})
+        assert c.post("/api/me/B/sessions/ex1/export", json={"scenes": ["rx:A:300000"]}, headers=me).status_code == 403
+        assert c.post("/api/me/B/sessions/ex1/export", json={"scenes": ["../x"]}, headers=me).status_code == 422
+        assert c.post("/api/me/B/sessions/ex1/export", json={"scenes": []}, headers=me).status_code == 422
+        assert c.post("/api/me/B/sessions/ex1/export", json={"scenes": ["seg:4"]},
+                      headers={"X-Person-Token": "ta"}).status_code == 401
+        r = c.put("/api/me/B/sessions/ex1/self-report/seg:5", json={"answer": "unsure", "note": "メモ"}, headers=me)
         assert r.json()["seg:5"]["note"] == "メモ"

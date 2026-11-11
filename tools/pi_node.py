@@ -1,10 +1,9 @@
-"""Raspberry Pi node: ADS1115 (GSR) + MAX30102 (PPG) -> PC server over Wi-Fi, plus LEDs and sign inputs.
+"""Raspberry Pi node: ADS1115 (GSR) + MAX30102 (PPG) -> PC server over Wi-Fi.
 
 Speaks DEVICE_PROTOCOL §2.
 UNVERIFIED on real hardware. Either sensor may be absent; the other one keeps running.
 
     python3 -m tools.pi_node --device A --server ws://192.168.0.10:8000
-    python3 -m tools.pi_node --device A --server ws://192.168.0.10:8000 --led-pins <p1,p2,p3> --button-pin <p>
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 from .i2c_sensors import (
     ADS1115_ADDR,
@@ -26,11 +25,10 @@ from .i2c_sensors import (
     SensorMissing,
     raw_to_counts,
 )
-from .pi_io import LedPanel, SignInput, open_gpio_button, open_gpio_leds, parse_led_pins, validate_pin
 
 log = logging.getLogger("pi_node")
 
-FW_VERSION = "pi-0.2.0"
+FW_VERSION = "pi-0.3.0"
 PPG_POLL_MS = 20
 PPG_SAMPLE_MS = 20  # 50 Hz
 GSR_PERIOD_MS = 100  # 10 Hz
@@ -75,12 +73,6 @@ class SensorNode:
         self._reported = self._reported | {code}
         values = {"code": code} if detail is None else {"code": code, "detail": detail[:256]}
         self._record("status", now_ms, **values)
-
-    def report_problem(self, code: str, now_ms: int, detail: str | None = None) -> None:
-        self._status_once(code, now_ms, detail)
-
-    def report_sign(self, now_ms: int, source: str) -> None:
-        self._record("sign", now_ms, source=source)
 
     def _clear_status(self, *codes: str) -> None:
         self._reported = self._reported - set(codes)
@@ -178,39 +170,7 @@ def sensor_openers(
     return open_ads, open_max
 
 
-def poll_sign_inputs(node: SensorNode, inputs: Sequence[SignInput], now_ms: int) -> None:
-    """A broken input must not stop the sensors."""
-    for sign_input in inputs:
-        try:
-            if sign_input.poll(now_ms):
-                node.report_sign(now_ms, sign_input.source)
-        except Exception as exc:  # inputs come from different libraries, with different error types
-            node.report_problem("sign_input_error", now_ms, f"{sign_input.source}: {exc}")
-
-
-def open_sign_inputs(args: argparse.Namespace) -> list[SignInput]:
-    """Add gesture and accelerometer inputs here once their parts are chosen (see tools/pi_io.py)."""
-    return [] if args.button_pin is None else [open_gpio_button(args.button_pin)]
-
-
-def open_hardware(
-    args: argparse.Namespace, node: SensorNode, clock_ms: Callable[[], int]
-) -> tuple[LedPanel, list[SignInput]]:
-    """GPIO trouble is reported to the server, and the sensors keep running without it."""
-    try:
-        return LedPanel(open_gpio_leds(args.led_pins)), open_sign_inputs(args)
-    except Exception as exc:  # gpiozero's errors have their own base class, absent on the PC
-        log.exception("GPIO is unavailable")
-        node.report_problem("gpio_unavailable", clock_ms(), str(exc))
-        return LedPanel([]), []
-
-
-async def sample_forever(
-    node: SensorNode,
-    panel: LedPanel,
-    inputs: Sequence[SignInput],
-    started: float,
-) -> None:
+async def sample_forever(node: SensorNode, started: float) -> None:
     next_t = started
     while True:
         now = time.monotonic()
@@ -220,14 +180,14 @@ async def sample_forever(
             next_t = now
         now_ms = int((now - started) * 1000)
         node.tick(now_ms)
-        panel.tick(now_ms)
-        poll_sign_inputs(node, inputs, now_ms)
         next_t += PPG_POLL_MS / 1000
         await asyncio.sleep(max(0.0, next_t - time.monotonic()))
 
 
 async def amain(args: argparse.Namespace) -> None:
-    from .ws_sender import EnvelopeSender  # needs the websockets package, which only the Pi run uses
+    from .ws_sender import (
+        EnvelopeSender,  # needs the websockets package, which only the Pi run uses
+    )
 
     url = f"{args.server.rstrip('/')}/ws/device/{args.device}"
     token = args.token or os.environ.get("HARASS_BUSTER_DEVICE_TOKEN")
@@ -235,21 +195,11 @@ async def amain(args: argparse.Namespace) -> None:
         url += f"?token={token}"
     started = time.monotonic()
 
-    def clock_ms() -> int:
-        return int((time.monotonic() - started) * 1000)
-
-    panel = LedPanel([])
-    sender = EnvelopeSender(
-        url,
-        args.device,
-        on_reply=lambda reply: panel.apply_reply(reply, clock_ms()),
-        on_lost=lambda: panel.off(),
-    )
+    sender = EnvelopeSender(url, args.device)
     boot_id = f"{args.device}-{int(time.time() * 1000)}"
     open_ads, open_max = sensor_openers()
     node = SensorNode(open_ads, open_max, args.vdd, lambda record: sender.push(boot_id, record))
-    panel, inputs = open_hardware(args, node, clock_ms)
-    await asyncio.gather(sender.run(), sample_forever(node, panel, inputs, started))
+    await asyncio.gather(sender.run(), sample_forever(node, started))
 
 
 def main() -> None:
@@ -258,8 +208,6 @@ def main() -> None:
     parser.add_argument("--server", required=True, help="e.g. ws://192.168.0.10:8000")
     parser.add_argument("--token", default=None, help="or set HARASS_BUSTER_DEVICE_TOKEN")
     parser.add_argument("--vdd", type=float, default=DEFAULT_VDD, help="supply voltage of the GSR sensor")
-    parser.add_argument("--led-pins", type=parse_led_pins, default=(), help="three BCM pins, e.g. a,b,c")
-    parser.add_argument("--button-pin", type=lambda s: validate_pin(int(s)), default=None, help="BCM pin")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     try:
