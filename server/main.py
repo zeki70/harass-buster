@@ -200,6 +200,16 @@ def create_app(
     if demo:
         app.include_router(demo_router(data_dir, lambda: manager.active is not None))
 
+        @app.get("/api/sessions/{session_id}/overview")
+        def overview(session_id: str) -> dict:
+            """Demo only: both people's results on the operator screen, after the one-button analysis.
+            Answers (self-reports, feedback, sent reports) stay with each person."""
+            store = store_or_404(session_id)
+            if not is_released(store):
+                raise HTTPException(409, "まとめて解析が終わるまで表示できません")
+            data = load_session(store)
+            return {k: data[k] for k in ("manifest", "devices", "transcript", "analysis", "candidates")}
+
     # ---- devices -------------------------------------------------------
     @app.websocket("/ws/device/{device_id}")
     async def device_ws(ws: WebSocket, device_id: str, token: str | None = None) -> None:

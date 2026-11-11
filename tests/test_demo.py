@@ -58,3 +58,21 @@ def test_endpoint_only_in_demo_mode(tmp_path, source):
         assert c.get(f"/api/sessions/{sid}/timeline").json()["released"] is False
         assert c.post("/api/demo/sessions", json={"source": "../x"}).status_code == 422
         assert c.post("/api/demo/sessions", json={"source": "nope"}).status_code == 404
+
+
+def test_operator_overview_shows_both_only_in_demo_and_after_release(tmp_path, source):
+    (source.dir / "sensor_A.jsonl").write_text("", encoding="utf-8")
+    (source.dir / "sensor_B.jsonl").write_text("", encoding="utf-8")
+    source.write_json("candidates.json", {"rows": [], "unlinked_reactions": [{"person": "A"}, {"person": "B"}]})
+    kw = {"data_dir": tmp_path, "recorder_factory": None, "diarizer_factory": lambda: None}
+    with TestClient(create_app(**kw, demo=True)) as c:
+        r = c.get("/api/sessions/src/overview")
+        assert r.status_code == 200
+        body = r.json()
+        assert set(body["devices"]) == {"A", "B"}
+        assert {x["person"] for x in body["candidates"]["unlinked_reactions"]} == {"A", "B"}
+        assert "self_report" not in body and "feedback" not in body and "consult_sent" not in body
+        (source.dir / "release.json").unlink()
+        assert c.get("/api/sessions/src/overview").status_code == 409
+    with TestClient(create_app(**kw, person_tokens={"A": "a", "B": "b"})) as c:
+        assert c.get("/api/sessions/src/overview").status_code in (404, 405)

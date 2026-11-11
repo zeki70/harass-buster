@@ -48,8 +48,8 @@ button.danger { background: var(--bad); border-color: var(--bad); }
 canvas { width: 100%; height: 90px; display: block; margin: 6px 0; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); }
 #review-charts canvas { height: 80px; cursor: pointer; }
 audio { width: 100%; margin: 8px 0; }
-#transcript, #unlinked { padding-left: 0; list-style: none; max-height: 420px; overflow: auto; }
-#transcript li, #unlinked li { display: grid; grid-template-columns: 56px 70px 1fr auto; gap: 8px; padding: 5px 4px; border-bottom: 1px solid var(--line); cursor: pointer; align-items: center; }
+#transcript, #unlinked, #ov-transcript, #ov-unlinked { padding-left: 0; list-style: none; max-height: 420px; overflow: auto; }
+#transcript li, #unlinked li, #ov-transcript li, #ov-unlinked li { display: grid; grid-template-columns: 56px 70px 1fr auto; gap: 8px; padding: 5px 4px; border-bottom: 1px solid var(--line); cursor: pointer; align-items: center; }
 #transcript li.current { background: color-mix(in srgb, var(--accent) 14%, transparent); }
 #transcript time { color: var(--muted); font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) { #transcript li { grid-template-columns: 56px 1fr; } #transcript li span.text { grid-column: 1 / -1; } }
@@ -79,3 +79,6 @@ label.block textarea, textarea { display: block; width: 100%; margin-top: 4px; p
 .badge.own { border-style: dashed; }
 .reason.own { color: var(--accent); }
 #transcript li.own-flag { border-left: 4px dashed var(--accent); }
+#ov-charts canvas { height: 80px; cursor: pointer; }
+#ov-transcript li.candidate { border-left: 4px solid var(--bad); }
+#ov-transcript li.current { background: color-mix(in srgb, var(--accent) 14%, transparent); }

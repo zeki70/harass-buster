@@ -52,6 +52,7 @@ function applyDemo(config) {
   demoMode = !!config.demo;
   $("demo-banner").hidden = !demoMode;
   if (demoMode) loadDemoSources().catch(() => {});
+  if (demoMode && current && typeof renderOverview === "function") renderOverview(); // config may arrive late
   if (demoMode) {
     $("consent").checked = true; // demo with mock data: agreed once for the whole demo
     $("start").disabled = false;
@@ -128,6 +129,7 @@ async function openSession(id) {
   renderRelease();
   renderTranscript();
   renderJobs(data.jobs);
+  if (typeof renderOverview === "function") renderOverview(); // overview.js (demo only)
 }
 
 function renderRelease() {
@@ -206,6 +208,7 @@ async function runJob(kind, body) {
       current.data = data;
       renderRelease();
       renderTranscript();
+      if (typeof renderOverview === "function") renderOverview();
     }
   }, JOB_POLL_MS);
 }
