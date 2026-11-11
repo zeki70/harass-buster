@@ -20,6 +20,7 @@ from .analysis.pipeline import (
     transcribe_session,
 )
 from .analysis.prosody import relative_loudness
+from .release import is_released, release
 from .storage import SessionStore
 from .transcription import Transcriber, with_speaker
 
@@ -138,11 +139,13 @@ class AnalysisService:
                 if transcript["segments"]:  # silence: nothing to fuse or classify, not an error
                     fuse_session(store)
                 analysis = _classify_then_fuse(store, classifier) if classifier and transcript["segments"] else None
-                return {
+                summary = {
                     "segments": len(transcript["segments"]),
                     "diarization": transcript["diarization"],
                     "ai": None if analysis is None else {"engine": analysis["engine"], "candidates": len(analysis["candidates"])},
                 }
+                release(store, {"segments": summary["segments"], "ai": analysis is not None})
+                return summary
 
             return self._start_job(session_id, "analyze", work, lambda summary: summary)
 
@@ -162,9 +165,15 @@ class AnalysisService:
                 lambda a: {"engine": a["engine"], "candidates": len(a["candidates"])},
             )
 
+        def released_or_409(session_id: str) -> SessionStore:
+            store = self._store(session_id)
+            if not is_released(store):
+                raise HTTPException(409, "まとめて解析が終わるまで、文字起こしは表示・編集できません")
+            return store
+
         @r.put("/transcript/{segment_id}")
         def set_speaker(session_id: str, segment_id: int, body: SpeakerUpdate) -> dict:
-            store = self._store(session_id)
+            store = released_or_409(session_id)
             transcript = store.read_json("transcript.json")
             if transcript is None:
                 raise HTTPException(404, "no transcript yet")
@@ -178,7 +187,7 @@ class AnalysisService:
 
         @r.post("/transcript/swap-speakers")
         def swap(session_id: str) -> dict:
-            store = self._store(session_id)
+            store = released_or_409(session_id)
             transcript = store.read_json("transcript.json")
             if transcript is None:
                 raise HTTPException(404, "no transcript yet")

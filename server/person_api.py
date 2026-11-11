@@ -19,6 +19,7 @@ from .export.context import DEFAULT_CONTEXT_MS, MAX_CONTEXT_MS, FixedWindowSelec
 from .export.report import ExportError, ExportRequest, build_report
 from .person_auth import PersonAuth
 from .person_view import person_view
+from .release import is_released
 from .storage import SessionStore
 
 SELF_REPORT_KEY_RE = re.compile(r"^(seg:\d{1,6}|rx:[AB]:\d{1,9})$")
@@ -42,6 +43,12 @@ def check_scene_keys(keys: list[str], person: str) -> None:
         raise HTTPException(422, "scenes must be seg:<id> or rx:<A|B>:<ms>")
     if any(k.startswith("rx:") and not k.startswith(f"rx:{person}:") for k in keys):
         raise HTTPException(403, "他の参加者の生体反応は扱えません")
+
+
+def scenes_need_release(store: SessionStore, scenes: list[str]) -> None:
+    """Scenes quote the transcript, which stays hidden until the one-button analysis (server/release.py)."""
+    if scenes and not is_released(store):
+        raise HTTPException(409, "まとめて解析が終わるまで、場面は選べません")
 
 
 def updated_self_report(current: dict, key: str, person: str, body: SelfReport, now_ms: int) -> dict:
@@ -98,6 +105,8 @@ class PersonService:
             auth.check(person, x_person_token)
             check_scene_keys([key], person)
             store = self._store(session_id)
+            if not is_released(store):
+                raise HTTPException(409, "まとめて解析が終わるまで評価できません")
             current = store.read_json("self_report.json") or {}
             if key in current and current[key].get("by") != person:
                 raise HTTPException(403, "他の参加者の評価は変えられません")
@@ -119,6 +128,7 @@ class PersonService:
             auth.check(person, x_person_token)
             check_scene_keys(body.scenes, person)
             store = self._store(session_id)
+            scenes_need_release(store, body.scenes)
             req = ExportRequest(person, tuple(body.scenes), body.include_audio, body.include_ai)
             try:
                 html, summary = build_report(store, req, FixedWindowSelector(body.context_ms))
@@ -137,7 +147,9 @@ class PersonService:
         ) -> HTMLResponse:
             auth.check(person, x_person_token)
             check_scene_keys(body.scenes, person)
-            return HTMLResponse(self._consult.preview(self._store(session_id), person, body))
+            store = self._store(session_id)
+            scenes_need_release(store, body.scenes)
+            return HTMLResponse(self._consult.preview(store, person, body))
 
         @r.post("/sessions/{session_id}/consult/send")
         def send(
@@ -145,6 +157,8 @@ class PersonService:
         ) -> dict:
             auth.check(person, x_person_token)
             check_scene_keys(body.scenes, person)
-            return self._consult.send(self._store(session_id), person, body)
+            store = self._store(session_id)
+            scenes_need_release(store, body.scenes)
+            return self._consult.send(store, person, body)
 
         return r

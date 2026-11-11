@@ -33,6 +33,8 @@ def make_session(root, sid="c1", transcript=True):
     if transcript:
         st.write_json("transcript.json", {"audio_offset_ms": 0, "segments": SEGS})
     st.write_json("candidates.json", CANDIDATES)
+    if transcript:
+        st.write_json("release.json", {"released_unix_ms": START})
     return st
 
 
@@ -179,3 +181,13 @@ def test_inbox_ids_are_unique(tmp_path):
     report = OutgoingReport("s", "B", "<p>x</p>", {"ranges": []}, None)
     assert inbox.send(report) != inbox.send(report)
     assert len(inbox.list()) == 2
+
+
+def test_scenes_wait_for_the_one_button_analysis(tmp_path):
+    st = make_session(tmp_path / "sessions", "c3")
+    (st.dir / "release.json").unlink()
+    with client_for(tmp_path) as c:
+        r = c.post(f"{BASE}/c3/consult/preview", headers=ME, json={"scenes": ["seg:2"]})
+        assert r.status_code == 409
+        c.put(f"{BASE}/c3/feedback", json={"overall": "bothered"}, headers=ME)
+        assert c.post(f"{BASE}/c3/consult/preview", headers=ME, json={}).status_code == 200  # own words only

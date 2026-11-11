@@ -46,6 +46,7 @@ DATA = {
     },
     "feedback": {"A": {"overall": "fine"}, "B": {"overall": "want_consult"}},
     "consult_sent": [{"by": "B", "receipt": "r1"}],
+    "released": True,
 }
 
 
@@ -112,7 +113,7 @@ def client(tmp_path):
 
 def test_operator_timeline_has_no_body_data(client):
     tl = client.get("/api/sessions/p1/timeline").json()
-    assert set(tl) == {"manifest", "transcript", "jobs"}
+    assert set(tl) == {"manifest", "released", "transcript", "jobs"}
     assert "devices" not in tl["manifest"]
     assert "777" not in json.dumps(tl) and "500" not in json.dumps(tl)
 
@@ -167,3 +168,10 @@ def test_demo_mode_needs_no_tokens_but_still_shows_only_own_data(tmp_path):
 def test_tokens_are_required_outside_demo(client):
     assert client.get("/api/config").json() == {"demo": False}
     assert client.get("/api/me/A/sessions/p1/timeline").status_code == 401
+
+
+def test_nothing_is_shown_before_the_one_button_analysis():
+    view = person_view({**DATA, "released": False}, "B")
+    assert view["released"] is False
+    assert view["transcript"] is None and view["analysis"] is None and view["candidates"] is None
+    assert view["device"] == DATA["devices"]["B"]  # own raw waveform is not a result

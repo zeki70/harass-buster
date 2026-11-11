@@ -58,6 +58,7 @@ def store(tmp_path):
     st.write_json("manifest.json", {"session_id": "ex1", "start_unix_ms": 1_793_000_000_000,
                                     "stop_unix_ms": 1_793_000_400_000, "audio": {"start_unix_ms": 1_793_000_000_000}})
     st.write_json("transcript.json", {"audio_offset_ms": 0, "segments": SEGS})
+    st.write_json("release.json", {"released_unix_ms": 0})
     st.write_json("analysis.json", {"items": [{"segment_id": 4, "level": 2, "types": ["mental_attack"],
                                                "quote": "x", "reason": "人格の否定に近い"}]})
     st.write_json("candidates.json", {

@@ -27,9 +27,31 @@ let demoMode = false;
 
 $("consent").addEventListener("change", (e) => { $("start").disabled = !e.target.checked; });
 
+async function loadDemoSources() {
+  const list = await api("GET", "/api/sessions");
+  const sources = list.filter((m) => m.audio && m.stop_unix_ms && !m.demo_source);
+  $("demo-source").replaceChildren(...sources.map((m) => new Option(m.session_id, m.session_id)));
+  const preferred = sources.find((m) => m.session_id.endsWith("-phys")); // synthetic A/B body data included
+  if (preferred) $("demo-source").value = preferred.session_id;
+  $("demo-create").disabled = !sources.length;
+}
+
+$("demo-create").addEventListener("click", async () => {
+  $("demo-msg").textContent = "";
+  try {
+    const r = await api("POST", "/api/demo/sessions", { source: $("demo-source").value });
+    await loadSessionList(r.session_id);
+    await openSession(r.session_id);
+    $("demo-msg").textContent = `${r.session_id} を作りました。「まとめて解析」を押してください。`;
+  } catch (err) {
+    $("demo-msg").textContent = `作れません: ${err.message}`;
+  }
+});
+
 function applyDemo(config) {
   demoMode = !!config.demo;
   $("demo-banner").hidden = !demoMode;
+  if (demoMode) loadDemoSources().catch(() => {});
   if (demoMode) {
     $("consent").checked = true; // demo with mock data: agreed once for the whole demo
     $("start").disabled = false;
@@ -103,8 +125,17 @@ async function openSession(id) {
   if (audio) $("audio").src = `/api/sessions/${encodeURIComponent(id)}/audio`;
   for (const b of ["analyze", "transcribe"]) $(b).disabled = !audio;
   $("use-ai").checked = false; // opt-in per session, never carried over
+  renderRelease();
   renderTranscript();
   renderJobs(data.jobs);
+}
+
+function renderRelease() {
+  const released = current.data.released;
+  $("release-state").textContent = released
+    ? "結果は公開済み（各自の画面に表示されています）"
+    : "まだ公開前: 「まとめて解析」が終わるまで、文字起こしと結果はどの画面にも表示されません";
+  $("swap").disabled = !released;
 }
 
 function renderTranscript() {
@@ -127,7 +158,7 @@ function renderTranscript() {
   }
   if (!ol.children.length) {
     const li = document.createElement("li");
-    li.textContent = "まだ文字起こしがありません。";
+    li.textContent = current.data.released ? "発言はありませんでした。" : "「まとめて解析」が終わると表示されます。";
     ol.append(li);
   }
 }
@@ -173,6 +204,7 @@ async function runJob(kind, body) {
     if (data.jobs[kind]?.state !== "running") {
       clearInterval(poll);
       current.data = data;
+      renderRelease();
       renderTranscript();
     }
   }, JOB_POLL_MS);

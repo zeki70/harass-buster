@@ -33,8 +33,10 @@ from .analysis.pipeline import Diarizer
 from .analysis_api import AnalysisService
 from .audio_capture import MicRecorder
 from .consult import ConsultService, LocalDeskInbox, ReportSender
+from .demo import demo_router
 from .person_api import PersonService
 from .person_auth import PersonAuth
+from .release import is_released
 from .schemas import DEVICE_IDS, parse_envelope
 from .session import RecorderFactory, SessionError, SessionManager, now_ms
 from .storage import InvalidSessionId, list_sessions, open_existing
@@ -190,10 +192,13 @@ def create_app(
             "self_report": store.read_json("self_report.json"),
             "feedback": store.read_json("feedback.json"),
             "consult_sent": store.read_json("consult_sent.json"),
+            "released": is_released(store),
         }
 
     people = PersonService(auth, store_or_404, load_session, lambda: list_sessions(data_dir), consult)
     app.include_router(people.router())
+    if demo:
+        app.include_router(demo_router(data_dir, lambda: manager.active is not None))
 
     # ---- devices -------------------------------------------------------
     @app.websocket("/ws/device/{device_id}")
@@ -328,9 +333,11 @@ def create_app(
         """Operator view: the conversation and job states. No body data, AI results or anyone's answers."""
         store = store_or_404(session_id)
         manifest = store.read_json("manifest.json") or {}
+        released = is_released(store)
         return {
             "manifest": {k: v for k, v in manifest.items() if k != "devices"},
-            "transcript": store.read_json("transcript.json"),
+            "released": released,
+            "transcript": store.read_json("transcript.json") if released else None,  # server/release.py
             "jobs": analysis.jobs_for(session_id),
         }
 

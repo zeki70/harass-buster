@@ -157,6 +157,11 @@ def test_audio_transcribe_and_speaker_labeling(client):
     r = client.post("/api/sessions/t6/transcribe")
     assert r.status_code == 202
     assert wait_job(client, "t6", "transcribe")["state"] == "done"
+    # ① alone does not release the results (server/release.py)
+    assert client.get("/api/sessions/t6/timeline").json()["transcript"] is None
+    assert client.put("/api/sessions/t6/transcript/0", json={"speaker": "A"}).status_code == 409
+    client.post("/api/sessions/t6/analyze", json={"use_ai": False})
+    assert wait_job(client, "t6", "analyze")["state"] == "done"
 
     transcript = client.get("/api/sessions/t6/timeline").json()["transcript"]
     assert [s["speaker"] for s in transcript["segments"]] == [None, None]
@@ -184,8 +189,8 @@ def test_classify_flags_candidates_and_swap_speakers(client):
     start(client, session_id="t8", record_audio=True)
     client.post("/api/sessions/stop")
     assert client.post("/api/sessions/t8/classify").status_code == 409  # transcribe first
-    client.post("/api/sessions/t8/transcribe")
-    wait_job(client, "t8", "transcribe")
+    client.post("/api/sessions/t8/analyze", json={"use_ai": False})
+    wait_job(client, "t8", "analyze")
     client.put("/api/sessions/t8/transcript/0", json={"speaker": "A"})
     client.put("/api/sessions/t8/transcript/1", json={"speaker": "B"})
     swapped = client.post("/api/sessions/t8/transcript/swap-speakers").json()
@@ -241,8 +246,8 @@ def test_device_token_enforced(tmp_path):
 def test_fusion_runs_after_transcribe_and_self_report_roundtrip(client):
     start(client, session_id="t9", record_audio=True)
     client.post("/api/sessions/stop")
-    client.post("/api/sessions/t9/transcribe")
-    wait_job(client, "t9", "transcribe")
+    client.post("/api/sessions/t9/analyze", json={"use_ai": False})
+    wait_job(client, "t9", "analyze")
     me = {"X-Person-Token": TOKENS["B"]}
     tl = client.get("/api/me/B/sessions/t9/timeline", headers=me).json()
     assert tl["candidates"]["ai_available"] is False

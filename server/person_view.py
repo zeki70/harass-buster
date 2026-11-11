@@ -71,14 +71,17 @@ def manifest_for(manifest: dict, person: str) -> dict:
 
 
 def person_view(data: dict, person: str) -> dict:
-    """data: the full session documents (as the operator-side loader returns them)."""
+    """data: the full session documents (as the operator-side loader returns them).
+    Before the one-button analysis has finished (server/release.py) no results are included."""
+    released = bool(data.get("released"))
     return {
         "person": person,
+        "released": released,
         "manifest": manifest_for(data["manifest"], person),
         "device": data["devices"].get(person),
-        "transcript": data.get("transcript"),
-        "analysis": analysis_for(data.get("analysis")),
-        "candidates": candidates_for(data.get("candidates"), person),
+        "transcript": data.get("transcript") if released else None,
+        "analysis": analysis_for(data.get("analysis")) if released else None,
+        "candidates": candidates_for(data.get("candidates"), person) if released else None,
         "self_report": self_report_for(data.get("self_report"), person),
         "feedback": (data.get("feedback") or {}).get(person),
         "consult_sent": [s for s in data.get("consult_sent") or [] if s.get("by") == person],

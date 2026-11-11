@@ -7,6 +7,9 @@ const LIVE_FPS = 10;
 const TOKEN_KEY = (p) => `hb-token-${p}`;
 
 const ME = { person: null, token: null };
+const RELEASE_POLL_MS = 3000;
+const SESSION_LIST_POLL_MS = 5000;
+let releasePoll = null;
 let review = null; // { id, data, tMax }
 const exportSelection = new Set();
 
@@ -62,6 +65,8 @@ async function enter(person, token) {
     document.title = `harass-buster ${person}さん`;
     if (typeof setDeskAvailable === "function") setDeskAvailable(info.desk_available); // consult.js
     await loadSessionList();
+    // new sessions (e.g. a fresh demo copy) appear without pressing 更新
+    setInterval(() => loadSessionList($("session-list").value).catch(() => {}), SESSION_LIST_POLL_MS);
     connect();
   } catch (err) {
     ME.person = ME.token = null;
@@ -135,7 +140,20 @@ async function loadSessionList(select) {
   if (select) sel.value = select;
 }
 
+function waitForRelease(id) {
+  clearInterval(releasePoll);
+  releasePoll = setInterval(async () => {
+    if (review?.id !== id) { clearInterval(releasePoll); return; }
+    const data = await meApi("GET", `/sessions/${encodeURIComponent(id)}/timeline`).catch(() => null);
+    if (data?.released) {
+      clearInterval(releasePoll);
+      openReview(id);
+    }
+  }, RELEASE_POLL_MS);
+}
+
 async function openReview(id) {
+  clearInterval(releasePoll);
   if (!id) { $("review").hidden = true; review = null; return; }
   const data = await meApi("GET", `/sessions/${encodeURIComponent(id)}/timeline`);
   const m = data.manifest;
@@ -150,9 +168,12 @@ async function openReview(id) {
     (profile?.hr_median_bpm != null ? ` / あなたの普段の脈 ${profile.hr_median_bpm}bpm（±${profile.hr_spread_bpm}）` : "");
   $("audio").hidden = !audio;
   if (audio) $("audio").src = `/api/sessions/${encodeURIComponent(id)}/audio`;
+  $("waiting").hidden = data.released;
+  for (const el of ["transcript", "export-panel"]) $(el).hidden = !data.released;
   renderTranscript();
   drawReview();
   if (typeof renderConsult === "function") renderConsult(); // consult.js
+  if (!data.released) waitForRelease(id); // server/release.py: results appear all at once
 }
 
 function audioOffset() {

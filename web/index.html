@@ -20,6 +20,12 @@
   <main>
     <section class="panel" id="demo-banner" hidden>
       <p><b>デモモード</b>: 本人画面はトークンなしで開け、同意のチェックは入った状態で始まります。模擬データ・模擬面談専用です。</p>
+      <div class="row">
+        <label>元にする録音 <select id="demo-source"></select></label>
+        <button id="demo-create">録音直後のセッションを作る</button>
+        <span id="demo-msg" class="hint"></span>
+      </div>
+      <p class="hint">選んだセッションの録音と生体データだけを複製し、文字起こし・解析・評価のない「録音を止めた直後」の新しいセッションを作ります（元のセッションは変えません）。作ったら「まとめて解析」を押してください。</p>
     </section>
 
     <section class="panel note-panel">
@@ -61,6 +67,7 @@
       </div>
       <div id="review" hidden>
         <p id="review-meta" class="hint"></p>
+        <p id="release-state" class="hint"></p>
         <div class="row">
           <button id="analyze">まとめて解析</button>
           <label><input type="checkbox" id="use-ai"> AI判定にGeminiを使う（文字起こしの<b>テキストをGoogleに送信</b>）</label>
