@@ -46,7 +46,17 @@
       <h2>セッション</h2>
       <div id="session-idle">
         <label>セッションID（空欄で自動） <input id="sid" maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_-]*"></label>
-        <label><input type="checkbox" id="rec-audio" checked> PCマイクで録音する</label>
+        <label><input type="checkbox" id="rec-audio" checked> 録音する</label>
+        <fieldset class="choices">
+          <legend>音声の入力</legend>
+          <label><input type="radio" name="audio-source" value="mic" checked> PCのマイク（2人の会話）</label>
+          <label><input type="radio" name="audio-source" value="pc"> PCの再生音（動画を流して1人が見るデモ）</label>
+        </fieldset>
+        <div id="video-opts" hidden>
+          <label>センサーを着けて動画を見る人（される側） <select id="wearer"><option value="A">A</option><option value="B">B</option></select></label>
+          <p class="hint">もう一方（<b id="other-id">B</b>）を「する側（動画の中の人）」として扱う。解析の後、動画の中で強い言い方をしている人の発言の話者を <b id="other-id2">B</b> にそろえる（「個別に実行・話者の修正」）。
+            動画は流すだけで保存しない。録れた音声と結果はこのPCの中だけに置き、gitや外部に出さない。<b>Geminiを使うと、動画の中の実在の人の発言をGoogleに送ることになる。</b></p>
+        </div>
         <label class="consent"><input type="checkbox" id="consent"> 参加者A・B双方が録音・計測の内容と保存期間に同意済み</label>
         <button id="start" disabled>開始</button>
       </div>

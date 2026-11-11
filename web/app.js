@@ -59,13 +59,31 @@ function applyDemo(config) {
   }
 }
 
+function audioSource() {
+  return document.querySelector('input[name="audio-source"]:checked').value;
+}
+
+function renderVideoOpts() {
+  const video = audioSource() === "pc";
+  $("video-opts").hidden = !video;
+  const other = $("wearer").value === "A" ? "B" : "A";
+  $("other-id").textContent = other;
+  $("other-id2").textContent = other;
+}
+
+document.querySelectorAll('input[name="audio-source"]').forEach((r) => r.addEventListener("change", renderVideoOpts));
+$("wearer").addEventListener("change", renderVideoOpts);
+
 $("start").addEventListener("click", async () => {
   $("session-msg").textContent = "";
+  const video = audioSource() === "pc";
   try {
     await api("POST", "/api/sessions", {
       session_id: $("sid").value.trim() || null,
       record_audio: $("rec-audio").checked,
       consent_confirmed: $("consent").checked,
+      audio_source: audioSource(),
+      wearer: video ? $("wearer").value : null,
     });
     if (!demoMode) {
       $("consent").checked = false; // consent is per session outside the demo
@@ -120,8 +138,9 @@ async function openSession(id) {
   const m = data.manifest;
   const audio = m.audio;
   const len = (m.stop_unix_ms || Date.now()) - m.start_unix_ms;
-  $("review-meta").textContent = `長さ ${fmtClock(len)} / 音声: ${audio ? `${audio.duration_s}s` : "なし"}` +
-    (audio && audio.error ? ` / 録音エラー: ${audio.error}` : "");
+  const roles = m.roles ? ` / 役割: ${Object.entries(m.roles).map(([k, v]) => `${k}=${v.split("（")[0]}`).join("、")}` : "";
+  $("review-meta").textContent = `長さ ${fmtClock(len)} / 音声: ${audio ? `${audio.duration_s}s（${audio.input_device || "?"}）` : "なし"}` +
+    (audio && audio.error ? ` / 録音エラー: ${audio.error}` : "") + roles;
   $("audio").hidden = !audio;
   if (audio) $("audio").src = `/api/sessions/${encodeURIComponent(id)}/audio`;
   for (const b of ["analyze", "transcribe"]) $(b).disabled = !audio;

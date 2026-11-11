@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 import threading
 import time
 from collections.abc import Callable
@@ -53,7 +54,15 @@ class SessionManager:
     def active(self) -> ActiveSession | None:
         return self._active
 
-    def start(self, session_id: str | None, record_audio: bool, note: str | None) -> ActiveSession:
+    def start(
+        self,
+        session_id: str | None,
+        record_audio: bool,
+        note: str | None,
+        recorder_factory: RecorderFactory | None = None,
+        extra_manifest: dict | None = None,
+    ) -> ActiveSession:
+        """recorder_factory overrides the server default (e.g. PC output instead of the microphone)."""
         with self._lock:
             if self._active is not None:
                 raise SessionError(f"session {self._active.session_id} is already running")
@@ -65,10 +74,16 @@ class SessionManager:
                 raise SessionError(f"session {sid} already exists") from exc
             recorder = None
             if record_audio:
-                if self._recorder_factory is None:
+                factory = recorder_factory or self._recorder_factory
+                if factory is None:
                     raise SessionError("audio recording is disabled on this server")
-                recorder = self._recorder_factory(store.dir / "audio.wav")
-                recorder.start()
+                recorder = factory(store.dir / "audio.wav")
+                try:
+                    recorder.start()
+                except Exception:
+                    store.close()
+                    shutil.rmtree(store.dir, ignore_errors=True)  # nothing was recorded; no half session left
+                    raise
             start = now_ms()
             store.write_json(
                 "manifest.json",
@@ -80,6 +95,7 @@ class SessionManager:
                     "record_audio": record_audio,
                     "consent_confirmed": True,
                     "note": note,
+                    **(extra_manifest or {}),
                 },
             )
             self._stats = {d: DeviceStats(d) for d in DEVICE_IDS}

@@ -14,6 +14,7 @@ import os
 from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import (
     FastAPI,
@@ -34,10 +35,11 @@ from .analysis_api import AnalysisService
 from .audio_capture import MicRecorder
 from .consult import ConsultService, LocalDeskInbox, ReportSender
 from .demo import demo_router
+from .loopback_capture import LoopbackRecorder
 from .person_api import PersonService
 from .person_auth import PersonAuth
 from .release import is_released
-from .schemas import DEVICE_IDS, parse_envelope
+from .schemas import DEVICE_IDS, DeviceId, parse_envelope
 from .session import RecorderFactory, SessionError, SessionManager, now_ms
 from .storage import InvalidSessionId, list_sessions, open_existing
 from .timeline import DEFAULT_MAX_POINTS, device_series
@@ -60,6 +62,18 @@ class StartRequest(BaseModel):
     record_audio: bool = True
     consent_confirmed: bool = Field(description="Both participants agreed (PROJECT_SPEC §10)")
     note: str | None = Field(default=None, max_length=200)
+    audio_source: Literal["mic", "pc"] = Field(default="mic", description="pc = what the PC is playing (video demo)")
+    wearer: DeviceId | None = Field(
+        default=None, description="Video demo: the one person wearing sensors, as the receiving side"
+    )
+
+
+def roles_for(wearer: str | None) -> dict[str, str] | None:
+    """Video demo: the wearer watches as the receiving side; the other id is the speaker in the video."""
+    if wearer is None:
+        return None
+    other = next(d for d in DEVICE_IDS if d != wearer)
+    return {wearer: "される側（動画を見てセンサーを着けている人）", other: "する側（動画の中で強い言い方をしている人）"}
 
 
 class UiHub:
@@ -101,6 +115,7 @@ def create_app(
     person_tokens: Mapping[str, str] | None = None,
     debug_screen: bool = False,
     demo: bool = False,
+    pc_recorder_factory: RecorderFactory | None = LoopbackRecorder,
 ) -> FastAPI:
     """demo: no person tokens, no desk token, consent pre-checked on the operator screen. Mock data only."""
     manager = SessionManager(data_dir, recorder_factory)
@@ -312,7 +327,16 @@ def create_app(
         if not req.consent_confirmed:
             raise HTTPException(400, "participants' consent must be confirmed before recording")
         try:
-            active = manager.start(req.session_id, req.record_audio, req.note)
+            use_pc = req.audio_source == "pc"
+            if use_pc and req.record_audio and pc_recorder_factory is None:
+                raise SessionError("PCの再生音の録音はこのサーバーでは使えません")
+            extra = {"audio_source": req.audio_source}
+            if (roles := roles_for(req.wearer)) is not None:
+                extra = {**extra, "roles": roles, "wearer": req.wearer}
+            active = manager.start(
+                req.session_id, req.record_audio, req.note,
+                recorder_factory=pc_recorder_factory if use_pc else None, extra_manifest=extra,
+            )
         except (SessionError, InvalidSessionId) as exc:
             raise HTTPException(409, str(exc)) from exc
         except Exception as exc:  # e.g. no microphone / permission denied

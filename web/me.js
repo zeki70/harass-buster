@@ -164,7 +164,10 @@ async function openReview(id) {
   $("review").hidden = false;
   const audio = m.audio;
   const profile = data.candidates?.profiles?.[ME.person];
-  $("review-meta").textContent = `長さ ${fmtClock(tMax)} / 音声: ${audio ? `${audio.duration_s}s` : "なし"}` +
+  const role = m.roles?.[ME.person];
+  $("who").textContent = `${ME.person}さんの画面${role ? `（${role.split("（")[0]}）` : ""}`;
+  $("review-meta").textContent = (role ? `このセッションでのあなたの役割: ${role} / ` : "") +
+    `長さ ${fmtClock(tMax)} / 音声: ${audio ? `${audio.duration_s}s` : "なし"}` +
     (profile?.hr_median_bpm != null ? ` / あなたの普段の脈 ${profile.hr_median_bpm}bpm（±${profile.hr_spread_bpm}）` : "");
   $("audio").hidden = !audio;
   if (audio) $("audio").src = `/api/sessions/${encodeURIComponent(id)}/audio`;

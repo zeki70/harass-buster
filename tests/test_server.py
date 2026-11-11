@@ -347,3 +347,75 @@ def test_one_button_on_silence_finishes_without_error(tmp_path):
         c.post("/api/sessions/q1/analyze", json={"use_ai": True})
         job = wait_job(c, "q1", "analyze")
         assert job["state"] == "done" and job["segments"] == 0 and job["ai"] is None
+
+
+class PcFakeRecorder(FakeRecorder):
+    """Stands in for LoopbackRecorder (real WASAPI capture needs the hardware)."""
+
+    used: list[str] = []
+
+    def start(self) -> None:
+        PcFakeRecorder.used.append(self.path.parent.name)
+        super().start()
+
+
+class BrokenRecorder:
+    def __init__(self, path):
+        self.path = path
+
+    def start(self) -> None:
+        raise RuntimeError("no loopback device")
+
+    def stop(self):
+        raise AssertionError("never started")
+
+
+def _video_client(tmp_path, pc_factory):
+    app = create_app(
+        data_dir=tmp_path, recorder_factory=FakeRecorder, transcriber=StaticTranscriber([Segment(0, 1, "x")]),
+        diarizer_factory=lambda: None, classifier_factory=lambda: StaticClassifier({0: 2}),
+        person_tokens=TOKENS, pc_recorder_factory=pc_factory,
+    )
+    return TestClient(app)
+
+
+def test_video_demo_records_pc_output_and_sets_roles(tmp_path):
+    with _video_client(tmp_path, PcFakeRecorder) as c:
+        body = {"session_id": "v1", "record_audio": True, "consent_confirmed": True, "audio_source": "pc", "wearer": "A"}
+        assert c.post("/api/sessions", json=body).status_code == 200
+        manifest = c.post("/api/sessions/stop").json()
+    assert "v1" in PcFakeRecorder.used
+    assert manifest["audio_source"] == "pc" and manifest["wearer"] == "A"
+    assert manifest["roles"]["A"].startswith("される側") and manifest["roles"]["B"].startswith("する側")
+
+
+def test_classifier_gets_the_roles_from_the_manifest(tmp_path):
+    seen = {}
+
+    class Spy(StaticClassifier):
+        def classify(self, segments, roles):
+            seen.update(roles)
+            return super().classify(segments, roles)
+
+    app = create_app(
+        data_dir=tmp_path, recorder_factory=FakeRecorder, transcriber=StaticTranscriber([Segment(0, 1, "x")]),
+        diarizer_factory=lambda: None, classifier_factory=lambda: Spy({0: 2}), person_tokens=TOKENS,
+        pc_recorder_factory=PcFakeRecorder,
+    )
+    with TestClient(app) as c:
+        c.post("/api/sessions", json={"session_id": "v2", "record_audio": True, "consent_confirmed": True,
+                                      "audio_source": "pc", "wearer": "B"})
+        c.post("/api/sessions/stop")
+        c.post("/api/sessions/v2/analyze", json={"use_ai": True})
+        assert wait_job(c, "v2", "analyze")["state"] == "done"
+    assert seen["B"].startswith("される側") and seen["A"].startswith("する側")
+
+
+def test_failed_recorder_leaves_no_half_session(tmp_path):
+    with _video_client(tmp_path, BrokenRecorder) as c:
+        r = c.post("/api/sessions", json={"session_id": "v3", "record_audio": True, "consent_confirmed": True,
+                                          "audio_source": "pc"})
+        assert r.status_code == 500
+        assert not (tmp_path / "v3").exists()
+        assert c.post("/api/sessions", json={"session_id": "v3", "record_audio": False,
+                                             "consent_confirmed": True}).status_code == 200

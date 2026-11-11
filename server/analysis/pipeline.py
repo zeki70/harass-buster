@@ -94,7 +94,8 @@ def classify_session(store: SessionStore, classifier: Classifier, roles: dict[st
     if not transcript or not transcript.get("segments"):
         raise AnalysisError("transcribe first")
     segments = transcript["segments"]
-    judgement = classifier.classify(segments, roles or DEFAULT_ROLES)
+    manifest_roles = (store.read_json("manifest.json") or {}).get("roles")
+    judgement = classifier.classify(segments, roles or manifest_roles or DEFAULT_ROLES)
     analysis = to_analysis(judgement, segments, classifier.name)
     store.write_json("analysis.json", analysis)
     return analysis

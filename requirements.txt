@@ -8,3 +8,4 @@ numpy>=1.26
 faster-whisper>=1.0
 sherpa-onnx>=1.12
 google-genai>=1.0
+PyAudioWPatch>=0.2.12; sys_platform == "win32"  # PC output (WASAPI loopback) for the video demo
