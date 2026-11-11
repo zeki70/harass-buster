@@ -119,8 +119,9 @@ function drawSeries(canvas, ts, vs, tMin, tMax, color, opts = {}) {
     ctx.fillText(`${Math.round(lo)}–${Math.round(hi)}${opts.unit ? ` ${opts.unit}` : ""}`, w - 110, 13);
   }
   for (const ev of opts.events || []) {
-    const x = xOf(ev);
-    ctx.fillStyle = cssVar("--bad");
+    // a number, or {t, linked}: purple when tied to an utterance, red when not
+    const x = xOf(typeof ev === "number" ? ev : ev.t);
+    ctx.fillStyle = cssVar(ev?.linked ? "--body" : "--bad");
     ctx.beginPath();
     ctx.moveTo(x, h - 2); ctx.lineTo(x - 5, h - 10); ctx.lineTo(x + 5, h - 10);
     ctx.fill();
@@ -138,6 +139,55 @@ function pulseSeries(candidates, person, device) {
   const hr = candidates?.hr_series?.[person];
   if (hr && hr.bpm.some((v) => v != null)) return { t: hr.t, v: hr.bpm, label: "脈拍", unit: "bpm", minValid: null };
   return { t: device?.ppg?.t || [], v: device?.ppg?.ir || [], label: "PPG IR", unit: "", minValid: PPG_NO_CONTACT_IR };
+}
+
+
+// ---------- how the body data changed one utterance's result ------------------------------------
+// raised: the listener's reaction raised the display priority; only: shown because of a reaction alone;
+// unmeasured: no usable signal, so "no reaction" means nothing; reacted: a reaction, no change.
+function bodyEffect(row) {
+  if (!row) return null;
+  const own = (row.reactions || []).filter((r) => r.person === row.listener);
+  if (row.level != null && row.display_level != null && row.display_level > row.level) {
+    return { kind: "raised", label: `身体の反応で優先度 ${row.level}→${row.display_level}`,
+      title: "聞き手の身体の反応で、表示の優先度を1つ上げた。AIの段階そのものは変えていない" };
+  }
+  if (row.category === "ask") {
+    return { kind: "only", label: "身体の反応だけで候補に",
+      title: "発言の段階は低いが、聞き手に反応があったので振り返りの候補にした。原因は決めつけない" };
+  }
+  if (row.listener_measured === false) {
+    return { kind: "unmeasured", label: "測れていない",
+      title: "この発言の間、聞き手のセンサーの値がほとんどない。反応がなかったのではなく、分からない" };
+  }
+  if (own.length) {
+    return { kind: "reacted", label: "反応あり（扱いは変わらず）", title: "反応はあったが、表示の優先度は変わっていない" };
+  }
+  return null;
+}
+
+function bodyEffectBadge(row) {
+  const e = bodyEffect(row);
+  return e ? badge(e.label, `body ${e.kind}`, e.title) : null;
+}
+
+function bodyHeadline(s) {
+  if (!s) return "身体のデータがないので、結果は言葉と言い方だけで決まっています。";
+  const changed = (s.raised_by_body || 0) + (s.ask_by_body || 0);
+  if (changed > 0) return `身体のデータで、${changed}件の発言の扱いが変わりました（優先度が上がった ${s.raised_by_body}件、反応だけで候補になった ${s.ask_by_body}件）。`;
+  if ((s.reactions_linked || 0) > 0) return `反応は${s.reactions_linked}件ありましたが、扱いが変わった発言はありません。`;
+  return "この記録では、身体のデータで扱いが変わった発言はありません（基準を超える反応がなかったため）。結果は言葉と言い方だけで決まっています。";
+}
+
+function statCard(value, label, kind) {
+  const div = document.createElement("div");
+  div.className = `stat ${kind || ""}`;
+  const b = document.createElement("b");
+  b.textContent = value;
+  const span = document.createElement("span");
+  span.textContent = label;
+  div.append(b, span);
+  return div;
 }
 
 // What the body data did in this session (server/analysis/body_summary.py), as plain sentences.
@@ -164,11 +214,29 @@ function bodySummaryLines(s) {
 function renderBodySummary(el, summary, title) {
   const h = document.createElement("h4");
   h.textContent = title;
+  const headline = document.createElement("p");
+  headline.className = "headline";
+  headline.textContent = bodyHeadline(summary);
+  const stats = document.createElement("div");
+  stats.className = "stats";
+  if (summary) {
+    const pct = summary.measured_ratio == null ? "?" : `${Math.round(summary.measured_ratio * 100)}%`;
+    stats.append(
+      statCard((summary.raised_by_body || 0) + (summary.ask_by_body || 0), "身体で扱いが変わった発言", "changed"),
+      statCard(summary.reactions_linked ?? 0, "発言に結び付いた反応", ""),
+      statCard(summary.utterances_unmeasured ?? 0, "測れていない発言", "unmeasured"),
+      statCard(pct, "測れていた時間（GSR）", ""),
+    );
+  }
+  const details = document.createElement("details");
+  const summaryEl = document.createElement("summary");
+  summaryEl.textContent = "くわしく";
   const ul = document.createElement("ul");
   for (const line of bodySummaryLines(summary)) {
     const li = document.createElement("li");
     li.textContent = line;
     ul.append(li);
   }
-  el.replaceChildren(h, ul);
+  details.append(summaryEl, ul);
+  el.replaceChildren(h, headline, stats, details);
 }

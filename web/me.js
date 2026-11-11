@@ -186,11 +186,6 @@ function audioOffset() {
     ?? ((review?.data.manifest.audio?.start_unix_ms ?? 0) - (review?.data.manifest.start_unix_ms ?? 0));
 }
 
-function myReactions() {
-  const c = review.data.candidates;
-  return c ? [...c.rows.flatMap((r) => r.reactions || []), ...c.unlinked_reactions] : [];
-}
-
 function drawReview() {
   if (!review) return;
   const segs = review.data.transcript?.segments || [];
@@ -199,7 +194,10 @@ function drawReview() {
   const hide = $("hide-ai").checked;
   const dev = review.data.device || { gsr: { t: [], adc: [] }, ppg: { t: [], ir: [] } };
   const c = review.data.candidates;
-  const events = hide ? [] : myReactions().map((r) => r.t_ms);
+  const events = hide || !c ? [] : [
+    ...c.rows.flatMap((r) => r.reactions || []).map((r) => ({ t: r.t_ms, linked: true })),
+    ...c.unlinked_reactions.map((r) => ({ t: r.t_ms, linked: false })),
+  ];
   const bands = (signal) => (hide ? [] : (c?.periods || [])
     .filter((p) => p.signal === signal).map((p) => [p.start_ms, p.end_ms]));
   const gaps = c?.gaps?.[ME.person] || [];
@@ -300,6 +298,8 @@ async function saveSelfReport(key, answer, note) {
 function segmentBadges(seg, row, j, transcript) {
   const badges = document.createElement("span");
   badges.className = "badges";
+  const effect = bodyEffectBadge(row);
+  if (effect) badges.append(effect);
   if (row?.category && CATEGORY[row.category]) {
     const [label, cls, title] = CATEGORY[row.category];
     badges.append(badge(label, `cat ${cls}`, title));
@@ -388,6 +388,9 @@ function renderTranscript() {
     li.classList.toggle("own-flag", !hideAi && mine && (j?.level ?? 0) >= (review.data.analysis?.candidate_level ?? 2));
     if (heard) li.append(selfReportControl(`seg:${seg.id}`));
     li.classList.toggle("candidate", !hideAi && ["priority", "audio_only"].includes(row?.category));
+    const effect = hideAi ? null : bodyEffect(row);
+    li.classList.toggle("body-changed", !!effect && ["raised", "only"].includes(effect.kind));
+    li.classList.toggle("body-unmeasured", effect?.kind === "unmeasured");
     li.addEventListener("click", () => seek(seg.start_ms));
     ol.append(li);
   }

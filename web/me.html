@@ -54,12 +54,13 @@
           <p id="review-meta" class="hint"></p>
           <p id="waiting" class="panel-inner" hidden>まだ解析されていません。運営画面で「まとめて解析」が終わると、ここに文字起こしと結果が表示されます（自動で更新します）。</p>
           <audio id="audio" controls preload="metadata"></audio>
-          <p class="hint">▲＝あなたの身体の反応、薄い橙の帯＝あなたの普段より高い状態が15秒以上続いた区間、灰色＝センサーの値が取れていない区間（解析から外しています）。身体の反応は緊張などの手がかりで、不快感の証明ではありません。</p>
+          <p class="hint">▲＝あなたの身体の反応（紫＝発言に結び付いた反応、赤＝結び付かなかった反応）、薄い橙の帯＝あなたの普段より高い状態が15秒以上続いた区間、灰色＝センサーの値が取れていない区間（解析から外しています）。身体の反応は緊張などの手がかりで、不快感の証明ではありません。</p>
           <div id="review-charts">
             <canvas id="rev-gsr" data-label="あなたの GSR"></canvas>
             <canvas id="rev-ppg" data-label="あなたの PPG IR"></canvas>
           </div>
           <div id="body-summary" class="body-summary panel-inner" hidden></div>
+          <p class="hint">紫の印・紫の線の行＝<b>あなたの身体の反応で扱いが変わった発言</b>、灰色の「測れていない」＝その間のセンサーの値がない発言。</p>
           <label class="hint"><input type="checkbox" id="hide-ai"> AI・生体の結果を隠して、先に自分で評価する</label>
           <p class="hint">AIの目安は、相手の発言にも<b>あなた自身の発言</b>にも表示します（ハラスメントの認定ではありません。docs/rubric_v1.md）。自分の発言の目安は、言い方を見直すための参考です。自分の発言の行には、相手の身体の反応にもとづく表示は出しません。評価できるのは相手の発言とあなた自身の反応です。行をクリックするとその位置から再生します。</p>
           <ol id="transcript"></ol>

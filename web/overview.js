@@ -50,7 +50,8 @@ function drawOverview() {
   for (const d of DEVICES) {
     const dev = ov.data.devices[d];
     const color = cssVar(d === "A" ? "--trace-a" : "--trace-b");
-    const events = reactions.filter((r) => r.person === d).map((r) => r.t_ms);
+    const linked = new Set((c?.rows || []).flatMap((r) => r.reactions || []));
+    const events = reactions.filter((r) => r.person === d).map((r) => ({ t: r.t_ms, linked: linked.has(r) }));
     const bands = (signal) => (c?.periods || []).filter((p) => p.person === d && p.signal === signal)
       .map((p) => [p.start_ms, p.end_ms]);
     const gaps = c?.gaps?.[d] || [];
@@ -75,6 +76,8 @@ function ovSegmentItem(seg, row, j, transcript) {
   text.textContent = seg.text;
   const badges = document.createElement("span");
   badges.className = "badges";
+  const effect = bodyEffectBadge(row);
+  if (effect) badges.append(effect);
   if (row?.category) {
     const [label, cls, title] = OV_CATEGORY[row.category];
     badges.append(badge(label, `cat ${cls}`, title));
@@ -95,6 +98,9 @@ function ovSegmentItem(seg, row, j, transcript) {
     li.append(span);
   }
   li.classList.toggle("candidate", ["priority", "audio_only"].includes(row?.category));
+  const e = bodyEffect(row);
+  li.classList.toggle("body-changed", !!e && ["raised", "only"].includes(e.kind));
+  li.classList.toggle("body-unmeasured", e?.kind === "unmeasured");
   li.addEventListener("click", () => ovSeek(seg.start_ms));
   return li;
 }
