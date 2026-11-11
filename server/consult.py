@@ -162,15 +162,17 @@ class ConsultService:
         sender: ReportSender | None,
         inbox: LocalDeskInbox | None,
         desk_token: str | None,
+        open_desk: bool = False,
     ) -> None:
         self._is_recording = is_recording
         self._sender = sender
         self._inbox = inbox
+        self._open_desk = open_desk
         self._desk_token = desk_token
 
     @property
     def desk_available(self) -> bool:
-        return self._sender is not None and bool(self._desk_token)
+        return self._sender is not None and (bool(self._desk_token) or self._open_desk)
 
     def _report(self, store: SessionStore, person: str, body: ConsultBody) -> tuple[str, dict, str | None]:
         if self._is_recording(store.session_id):
@@ -214,6 +216,8 @@ class ConsultService:
         return {"receipt": receipt, "sent_unix_ms": sent_at}
 
     def _require_desk_token(self, token: str | None) -> None:
+        if self._open_desk and not self._desk_token and self._inbox is not None:
+            return  # demo mode without a desk token: the inbox opens without one
         if not self._desk_token or self._inbox is None:
             raise HTTPException(503, "desk inbox is not configured (set HARASS_BUSTER_DESK_TOKEN)")
         if not hmac.compare_digest(token or "", self._desk_token):

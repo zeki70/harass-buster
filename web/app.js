@@ -23,7 +23,18 @@ function renderSession(s) {
   }
 }
 
+let demoMode = false;
+
 $("consent").addEventListener("change", (e) => { $("start").disabled = !e.target.checked; });
+
+function applyDemo(config) {
+  demoMode = !!config.demo;
+  $("demo-banner").hidden = !demoMode;
+  if (demoMode) {
+    $("consent").checked = true; // demo with mock data: agreed once for the whole demo
+    $("start").disabled = false;
+  }
+}
 
 $("start").addEventListener("click", async () => {
   $("session-msg").textContent = "";
@@ -33,8 +44,10 @@ $("start").addEventListener("click", async () => {
       record_audio: $("rec-audio").checked,
       consent_confirmed: $("consent").checked,
     });
-    $("consent").checked = false;
-    $("start").disabled = true;
+    if (!demoMode) {
+      $("consent").checked = false; // consent is per session outside the demo
+      $("start").disabled = true;
+    }
   } catch (err) {
     $("session-msg").textContent = `開始できません: ${err.message}`;
   }
@@ -199,5 +212,6 @@ function connect() {
 }
 
 DEVICES.forEach((d) => renderDeviceCard($(`dev-${d}`), { rates_hz: {} }, `端末 ${d}`));
+api("GET", "/api/config").then(applyDemo).catch(() => {});
 loadSessionList().catch(() => {});
 connect();

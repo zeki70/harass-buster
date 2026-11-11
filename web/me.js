@@ -57,7 +57,7 @@ async function enter(person, token) {
     storeToken(person, token);
     $("login").hidden = true;
     $("app").hidden = false;
-    $("logout").hidden = false;
+    $("logout").hidden = !token; // demo mode has nothing to forget
     $("who").textContent = `${person}さんの画面`;
     document.title = `harass-buster ${person}さん`;
     if (typeof setDeskAvailable === "function") setDeskAvailable(info.desk_available); // consult.js
@@ -395,6 +395,17 @@ setInterval(renderLive, 1000 / LIVE_FPS);
   const person = DEVICES.includes(wanted) ? wanted : "A";
   $("person").value = person;
   $("person").addEventListener("change", () => { $("token").value = storedToken($("person").value); });
-  const saved = storedToken(person);
-  if (saved) enter(person, saved);
+  api("GET", "/api/config").then((config) => {
+    if (config.demo) {
+      // demo: no token. Still only this person's data is shown and returned by the server.
+      const other = person === "A" ? "B" : "A";
+      $("switch-person").href = `me.html?person=${other}`;
+      $("switch-person").textContent = `${other}さんの画面へ`;
+      $("switch-person").hidden = false;
+      enter(person, "");
+      return;
+    }
+    const saved = storedToken(person);
+    if (saved) enter(person, saved);
+  }).catch(() => {});
 })();

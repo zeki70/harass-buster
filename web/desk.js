@@ -53,3 +53,6 @@ try {
   $("token").value = sessionStorage.getItem("deskToken") || "";
 } catch { /* ignore */ }
 $("load").addEventListener("click", load);
+fetch("/api/config").then((r) => r.json()).then((c) => {
+  if (c.demo) { $("token").disabled = true; $("token").placeholder = "デモ: 不要"; load(); }
+}).catch(() => {});

@@ -24,11 +24,18 @@ HEADER = "X-Person-Token"
 
 
 class PersonAuth:
-    def __init__(self, tokens: Mapping[str, str]) -> None:
+    def __init__(self, tokens: Mapping[str, str], open_access: bool = False) -> None:
+        """open_access: demo mode. Each screen still shows only that person's data, but no token is asked."""
         missing = [d for d in DEVICE_IDS if not tokens.get(d)]
-        if missing:
+        if missing and not open_access:
             raise ValueError(f"no token for {missing}")
         self._tokens = dict(tokens)
+        self.open_access = open_access
+
+    @classmethod
+    def demo(cls) -> PersonAuth:
+        log.warning("デモモード: 本人画面はトークンなしで開けます。実際の参加者のデータには使わないこと")
+        return cls({}, open_access=True)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> PersonAuth:
@@ -44,8 +51,12 @@ class PersonAuth:
     def check(self, person: str, token: str | None) -> None:
         if person not in DEVICE_IDS:
             raise HTTPException(404, "unknown person")
+        if self.open_access:
+            return
         if not hmac.compare_digest(token or "", self._tokens[person]):
             raise HTTPException(401, "トークンが違います")
 
     def matches(self, person: str, token: str | None) -> bool:
+        if person in DEVICE_IDS and self.open_access:
+            return True
         return person in DEVICE_IDS and hmac.compare_digest(token or "", self._tokens[person])

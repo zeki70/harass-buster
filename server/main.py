@@ -98,9 +98,16 @@ def create_app(
     report_sender: ReportSender | None = None,
     person_tokens: Mapping[str, str] | None = None,
     debug_screen: bool = False,
+    demo: bool = False,
 ) -> FastAPI:
+    """demo: no person tokens, no desk token, consent pre-checked on the operator screen. Mock data only."""
     manager = SessionManager(data_dir, recorder_factory)
-    auth = PersonAuth(person_tokens) if person_tokens is not None else PersonAuth.from_env(os.environ)
+    if demo:
+        auth = PersonAuth.demo()
+    elif person_tokens is not None:
+        auth = PersonAuth(person_tokens)
+    else:
+        auth = PersonAuth.from_env(os.environ)
     hub = UiHub()  # operator screen: session and link status only, no body data
     person_hubs = {d: UiHub() for d in DEVICE_IDS}  # each person's own live waveform
     debug_hub = UiHub()
@@ -164,6 +171,7 @@ def create_app(
         report_sender or inbox,
         inbox,
         desk_token,
+        open_desk=demo,
     )
     app.include_router(consult.desk_router())
 
@@ -276,6 +284,10 @@ def create_app(
         await show_debug(debug_feed.link("?", "refused", now_ms(), f"unknown WebSocket path: /{stray_path}"))
         await ws.close(code=4404, reason="unknown path")
 
+    @app.get("/api/config")
+    def config() -> dict:
+        return {"demo": demo}
+
     @app.get("/api/status")
     def status() -> dict:
         return manager.status()
@@ -379,6 +391,10 @@ def main() -> None:
     parser.add_argument("--no-audio", action="store_true", help="disable microphone recording")
     parser.add_argument("--mic", default=None, help="input device index or name (default: OS default)")
     parser.add_argument(
+        "--demo", action="store_true",
+        help="demo with mock data: no tokens, consent pre-checked (or HARASS_BUSTER_DEMO=1 in .env)",
+    )
+    parser.add_argument(
         "--debug", action="store_true",
         help="enable web/debug.html (shows both people's raw values; never during a session with participants)",
     )
@@ -393,6 +409,7 @@ def main() -> None:
         device_token=os.environ.get("HARASS_BUSTER_DEVICE_TOKEN") or None,
         desk_token=os.environ.get("HARASS_BUSTER_DESK_TOKEN") or None,
         debug_screen=args.debug,
+        demo=args.demo or os.environ.get("HARASS_BUSTER_DEMO") == "1",
     )
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 

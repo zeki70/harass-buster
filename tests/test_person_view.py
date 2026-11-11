@@ -141,3 +141,26 @@ def test_live_waveform_goes_only_to_its_owner(client):
     assert all(m["device_id"] == "A" for m in samples)
     assert all("devices" not in m for m in seen)
     client.post("/api/sessions/stop")
+
+
+def test_demo_mode_needs_no_tokens_but_still_shows_only_own_data(tmp_path):
+    st = SessionStore(tmp_path, "d1")
+    st.create()
+    st.write_json("manifest.json", {"session_id": "d1", "start_unix_ms": START, "stop_unix_ms": START + 10_000})
+    (st.dir / "sensor_B.jsonl").write_text(
+        json.dumps({"recv_unix_ms": START, "boot_id": "b", "seq": 0, "device_ms": 0, "type": "gsr", "adc": 777}) + "\n",
+        encoding="utf-8",
+    )
+    app = create_app(data_dir=tmp_path, recorder_factory=None, diarizer_factory=lambda: None, demo=True)
+    with TestClient(app) as c:
+        assert c.get("/api/config").json() == {"demo": True}
+        a = c.get("/api/me/A/sessions/d1/timeline")
+        assert a.status_code == 200 and "777" not in a.text
+        assert c.get("/api/me/C/sessions/d1/timeline").status_code == 404
+        assert c.get("/api/desk/status").json() == {"available": True}
+        assert c.get("/api/desk/reports").status_code == 200
+
+
+def test_tokens_are_required_outside_demo(client):
+    assert client.get("/api/config").json() == {"demo": False}
+    assert client.get("/api/me/A/sessions/p1/timeline").status_code == 401
