@@ -161,7 +161,9 @@ def classify_with_speakers(store: SessionStore, classifier: Classifier, progress
     ]
     if progress:
         progress(f"AI判定と話者の推定（Gemini、{len(segments)}文）", None)
-    judgement = classifier.classify(segments, roles, assign_speakers=True, speaker_note=_speaker_note(manifest))
+    judgement = classifier.classify(
+        segments, roles, assign_speakers=True, speaker_note=_speaker_note(manifest), progress=progress
+    )
     said = {j.segment_id: j.speaker for j in judgement.items if j.speaker in roles}
     segments = [
         {**s, "speaker": said[s["id"]], "speaker_source": "ai"} if s["id"] in said else s for s in segments
@@ -177,13 +179,18 @@ def classify_with_speakers(store: SessionStore, classifier: Classifier, progress
     return analysis
 
 
-def classify_session(store: SessionStore, classifier: Classifier, roles: dict[str, str] | None = None) -> dict:
+def classify_session(
+    store: SessionStore,
+    classifier: Classifier,
+    roles: dict[str, str] | None = None,
+    progress: Progress | None = None,
+) -> dict:
     transcript = store.read_json("transcript.json")
     if not transcript or not transcript.get("segments"):
         raise AnalysisError("transcribe first")
     segments = transcript["segments"]
     manifest_roles = (store.read_json("manifest.json") or {}).get("roles")
-    judgement = classifier.classify(segments, roles or manifest_roles or DEFAULT_ROLES)
+    judgement = classifier.classify(segments, roles or manifest_roles or DEFAULT_ROLES, progress=progress)
     analysis = to_analysis(judgement, segments, classifier.name)
     store.write_json("analysis.json", analysis)
     return analysis

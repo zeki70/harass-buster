@@ -9,9 +9,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import time
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Any, Callable, Literal, Protocol
 
 from pydantic import BaseModel, Field
 
@@ -22,9 +24,35 @@ RUBRIC_PATH = ROOT / "docs" / "rubric_v1.md"
 RUBRIC_VERSION = "v1"
 CANDIDATE_LEVEL = 2  # rubric_v1 "振り返り候補にする閾値"
 DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+# Checked 2026-11-12 with the real rubric prompt on a fictional transcript: same levels and speakers
+# as the primary. Stable (non-preview) models only, since previews get withdrawn.
+DEFAULT_FALLBACK_MODELS = ("gemini-3.6-flash", "gemini-3.5-flash")
 RETRYABLE_STATUS = {429, 500, 503}  # free tier: rate limits and "high demand" are common
-MAX_ATTEMPTS = 5
-RETRY_BASE_S = 4
+MODEL_GONE_STATUS = {404}  # model withdrawn for this key: no point retrying it
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Short waits, but keep trying for a while: 503 "high demand" clears by waiting longer, not slower."""
+
+    primary_budget_s: float = 90
+    fallback_budget_s: float = 45
+    base_s: float = 5
+    max_s: float = 15
+    jitter_s: float = 2
+
+
+def fallback_models_from_env() -> list[str]:
+    raw = os.environ.get("GEMINI_FALLBACK_MODELS")
+    if raw is None:
+        return list(DEFAULT_FALLBACK_MODELS)
+    return [m.strip() for m in raw.split(",") if m.strip()]
+
+
+class _NextModel(Exception):
+    def __init__(self, cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
 
 TypeName = Literal[
     "mental_attack",
@@ -50,11 +78,19 @@ class Judgement(BaseModel):
     items: list[UtteranceJudgement]
 
 
+ProgressFn = Callable[[str, "float | None"], None]
+
+
 class Classifier(Protocol):
     name: str
 
     def classify(
-        self, segments: list[dict], roles: dict[str, str], assign_speakers: bool = False, speaker_note: str = ""
+        self,
+        segments: list[dict],
+        roles: dict[str, str],
+        assign_speakers: bool = False,
+        speaker_note: str = "",
+        progress: ProgressFn | None = None,
     ) -> Judgement: ...
 
 
@@ -102,39 +138,107 @@ def build_prompt(
 
 
 class GeminiClassifier:
-    def __init__(self, api_key: str | None = None, model: str = DEFAULT_GEMINI_MODEL) -> None:
-        key = api_key or os.environ.get("GEMINI_API_KEY")
-        if not key:
-            raise RuntimeError("GEMINI_API_KEY is not set (put it in .env)")
-        from google import genai
+    """Primary model with short retries for a time budget, then each fallback model the same way.
 
-        self._client = genai.Client(api_key=key)
+    `name` reports the model that actually answered, so analysis.json records it.
+    """
+
+    def __init__(
+        self,
+        api_key: str | None = None,
+        model: str = DEFAULT_GEMINI_MODEL,
+        fallback_models: list[str] | None = None,
+        policy: RetryPolicy | None = None,
+        client: Any = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if client is None:
+            key = api_key or os.environ.get("GEMINI_API_KEY")
+            if not key:
+                raise RuntimeError("GEMINI_API_KEY is not set (put it in .env)")
+            from google import genai
+
+            client = genai.Client(api_key=key)
+        self._client = client
         self.model = model
-        self.name = f"gemini:{model}"
+        fallbacks = fallback_models_from_env() if fallback_models is None else fallback_models
+        self.fallback_models = [m for m in dict.fromkeys(fallbacks) if m != model]
+        self._policy = policy or RetryPolicy()
+        self._clock = clock
+        self._sleep = sleep
+        self._used_model = model
+
+    @property
+    def name(self) -> str:
+        return f"gemini:{self._used_model}"
 
     def classify(
-        self, segments: list[dict], roles: dict[str, str], assign_speakers: bool = False, speaker_note: str = ""
+        self,
+        segments: list[dict],
+        roles: dict[str, str],
+        assign_speakers: bool = False,
+        speaker_note: str = "",
+        progress: ProgressFn | None = None,
     ) -> Judgement:
-        from google.genai import errors, types
+        from google.genai import types
 
         config = types.GenerateContentConfig(
             temperature=0, response_mime_type="application/json", response_schema=Judgement
         )
         prompt = build_prompt(segments, roles, load_rubric(), assign_speakers, speaker_note)
-        for attempt in range(MAX_ATTEMPTS):
+        plan = [(self.model, self._policy.primary_budget_s)] + [
+            (m, self._policy.fallback_budget_s) for m in self.fallback_models
+        ]
+        last: Exception | None = None
+        for index, (model, budget) in enumerate(plan):
+            if index > 0:
+                log.warning("gemini: switching to fallback model %s", model)
+                _report(progress, f"AI判定：予備のモデル（{model}）に切り替え")
             try:
-                response = self._client.models.generate_content(model=self.model, contents=prompt, config=config)
-                break
+                response = self._call_with_retries(model, budget, prompt, config, progress)
+            except _NextModel as nxt:
+                last = nxt.cause
+                continue
+            self._used_model = model
+            parsed = response.parsed
+            if isinstance(parsed, Judgement):
+                return parsed
+            return Judgement.model_validate_json(response.text or "{}")
+        assert last is not None
+        raise last
+
+    def _call_with_retries(self, model: str, budget: float, prompt: str, config: Any, progress: ProgressFn | None):
+        from google.genai import errors
+
+        deadline = self._clock() + budget
+        attempt = 0
+        while True:
+            try:
+                return self._client.models.generate_content(model=model, contents=prompt, config=config)
             except errors.APIError as exc:
-                if exc.code not in RETRYABLE_STATUS or attempt == MAX_ATTEMPTS - 1:
+                if exc.code in MODEL_GONE_STATUS:
+                    log.warning("gemini %s: model %s unavailable", exc.code, model)
+                    raise _NextModel(exc) from exc
+                if exc.code not in RETRYABLE_STATUS:
                     raise
-                wait = RETRY_BASE_S * 2**attempt
-                log.warning("gemini %s (attempt %d/%d), retrying in %ds", exc.code, attempt + 1, MAX_ATTEMPTS, wait)
-                time.sleep(wait)
-        parsed = response.parsed
-        if isinstance(parsed, Judgement):
-            return parsed
-        return Judgement.model_validate_json(response.text or "{}")
+                attempt += 1
+                wait = self._wait_s(attempt)
+                if self._clock() + wait > deadline:
+                    log.warning("gemini %s: giving up on %s after %d tries", exc.code, model, attempt)
+                    raise _NextModel(exc) from exc
+                log.warning("gemini %s on %s (try %d), retrying in %.1fs", exc.code, model, attempt, wait)
+                _report(progress, f"AI判定：{model} が混雑中、再試行 {attempt}回目")
+                self._sleep(wait)
+
+    def _wait_s(self, attempt: int) -> float:
+        p = self._policy
+        return min(p.max_s, p.base_s * 1.5 ** (attempt - 1)) + random.uniform(0, p.jitter_s)
+
+
+def _report(progress: ProgressFn | None, stage: str) -> None:
+    if progress:
+        progress(stage, None)
 
 
 class StaticClassifier:
@@ -146,7 +250,12 @@ class StaticClassifier:
         self._speakers = speakers or {}
 
     def classify(
-        self, segments: list[dict], roles: dict[str, str], assign_speakers: bool = False, speaker_note: str = ""
+        self,
+        segments: list[dict],
+        roles: dict[str, str],
+        assign_speakers: bool = False,
+        speaker_note: str = "",
+        progress: ProgressFn | None = None,
     ) -> Judgement:
         return Judgement(
             items=[

@@ -179,7 +179,10 @@ class AnalysisService:
             return self._start_job(
                 session_id,
                 "classify",
-                lambda progress: (progress("AI判定（Gemini）", None), _classify_then_fuse(store, classifier))[1],
+                lambda progress: (
+                    progress("AI判定（Gemini）", None),
+                    _classify_then_fuse(store, classifier, progress),
+                )[1],
                 lambda a: {"engine": a["engine"], "candidates": len(a["candidates"])},
             )
 
@@ -225,7 +228,7 @@ class AnalysisService:
         return r
 
 
-def _classify_then_fuse(store: SessionStore, classifier: Classifier) -> dict:
-    analysis = classify_session(store, classifier)
+def _classify_then_fuse(store: SessionStore, classifier: Classifier, progress: Progress | None = None) -> dict:
+    analysis = classify_session(store, classifier, progress=progress)
     fuse_session(store)
     return analysis
