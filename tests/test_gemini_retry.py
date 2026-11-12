@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 from google.genai import errors
 
@@ -32,6 +33,8 @@ class FakeModels:
         self.calls.append(model)
         outcomes = self.script[model]
         outcome = outcomes[min(len([c for c in self.calls if c == model]) - 1, len(outcomes) - 1)]
+        if outcome == "timeout":
+            raise httpx.ReadTimeout("no answer")
         if outcome != "ok":
             raise api_error(outcome)
         return FakeResponse()
@@ -132,6 +135,36 @@ def test_progress_reports_retry_and_switch():
     clf.classify(SEGMENTS, ROLES, progress=lambda stage, frac: stages.append(stage))
     assert any("混雑" in s and "再試行" in s for s in stages)
     assert any("予備" in s and "fb1" in s for s in stages)
+
+
+def test_timeout_is_retried_like_busy():
+    clf, models, _ = make({"main": ["timeout", "ok"]})
+    clf.classify(SEGMENTS, ROLES)
+    assert models.calls == ["main", "main"]
+    assert clf.name == "gemini:main"
+
+
+def test_hanging_model_falls_back():
+    clf, models, _ = make({"main": ["timeout"], "fb1": ["ok"]})
+    clf.classify(SEGMENTS, ROLES)
+    assert models.calls[-1] == "fb1"
+
+
+def test_all_timeouts_raise_readable_error():
+    clf, _, _ = make({"main": ["timeout"], "fb1": ["timeout"], "fb2": ["timeout"]})
+    with pytest.raises(httpx.TimeoutException):
+        clf.classify(SEGMENTS, ROLES)
+
+
+def test_request_timeout_from_env(monkeypatch):
+    from server.analysis import classifier
+
+    monkeypatch.setenv("GEMINI_TIMEOUT_S", "30")
+    assert classifier.request_timeout_s() == 30
+    monkeypatch.setenv("GEMINI_TIMEOUT_S", "abc")
+    assert classifier.request_timeout_s() == classifier.DEFAULT_REQUEST_TIMEOUT_S
+    monkeypatch.delenv("GEMINI_TIMEOUT_S")
+    assert classifier.request_timeout_s() == classifier.DEFAULT_REQUEST_TIMEOUT_S
 
 
 def test_fallback_models_from_env(monkeypatch):

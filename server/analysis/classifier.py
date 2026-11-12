@@ -29,6 +29,17 @@ DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
 DEFAULT_FALLBACK_MODELS = ("gemini-3.6-flash", "gemini-3.5-flash")
 RETRYABLE_STATUS = {429, 500, 503}  # free tier: rate limits and "high demand" are common
 MODEL_GONE_STATUS = {404}  # model withdrawn for this key: no point retrying it
+# Under load a request can hang with no answer at all (2026-11-12: >4 min). 23 sentences normally take
+# ~40 s, so 120 s leaves room for longer sessions while still moving on to retries and fallbacks.
+DEFAULT_REQUEST_TIMEOUT_S = 120.0
+
+
+def request_timeout_s() -> float:
+    try:
+        return float(os.environ.get("GEMINI_TIMEOUT_S", DEFAULT_REQUEST_TIMEOUT_S))
+    except ValueError:
+        log.warning("GEMINI_TIMEOUT_S is not a number; using %s", DEFAULT_REQUEST_TIMEOUT_S)
+        return DEFAULT_REQUEST_TIMEOUT_S
 
 
 @dataclass(frozen=True)
@@ -158,8 +169,11 @@ class GeminiClassifier:
             if not key:
                 raise RuntimeError("GEMINI_API_KEY is not set (put it in .env)")
             from google import genai
+            from google.genai import types
 
-            client = genai.Client(api_key=key)
+            client = genai.Client(
+                api_key=key, http_options=types.HttpOptions(timeout=int(request_timeout_s() * 1000))
+            )
         self._client = client
         self.model = model
         fallbacks = fallback_models_from_env() if fallback_models is None else fallback_models
@@ -209,6 +223,7 @@ class GeminiClassifier:
         raise last
 
     def _call_with_retries(self, model: str, budget: float, prompt: str, config: Any, progress: ProgressFn | None):
+        import httpx
         from google.genai import errors
 
         deadline = self._clock() + budget
@@ -216,20 +231,24 @@ class GeminiClassifier:
         while True:
             try:
                 return self._client.models.generate_content(model=model, contents=prompt, config=config)
+            except httpx.TimeoutException as exc:
+                reason, err = "timeout", exc
             except errors.APIError as exc:
                 if exc.code in MODEL_GONE_STATUS:
                     log.warning("gemini %s: model %s unavailable", exc.code, model)
                     raise _NextModel(exc) from exc
                 if exc.code not in RETRYABLE_STATUS:
                     raise
-                attempt += 1
-                wait = self._wait_s(attempt)
-                if self._clock() + wait > deadline:
-                    log.warning("gemini %s: giving up on %s after %d tries", exc.code, model, attempt)
-                    raise _NextModel(exc) from exc
-                log.warning("gemini %s on %s (try %d), retrying in %.1fs", exc.code, model, attempt, wait)
-                _report(progress, f"AI判定：{model} が混雑中、再試行 {attempt}回目")
-                self._sleep(wait)
+                reason, err = str(exc.code), exc
+            attempt += 1
+            wait = self._wait_s(attempt)
+            if self._clock() + wait > deadline:
+                log.warning("gemini %s: giving up on %s after %d tries", reason, model, attempt)
+                raise _NextModel(err) from err
+            log.warning("gemini %s on %s (try %d), retrying in %.1fs", reason, model, attempt, wait)
+            what = "応答なし" if reason == "timeout" else "混雑中"
+            _report(progress, f"AI判定：{model} が{what}、再試行 {attempt}回目")
+            self._sleep(wait)
 
     def _wait_s(self, attempt: int) -> float:
         p = self._policy

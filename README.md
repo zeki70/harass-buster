@@ -137,7 +137,7 @@ curl -L -o 3dspeaker_eres2net_base_16k.onnx https://github.com/k2-fsa/sherpa-onn
 
 `.env.example` を `.env` にコピーし、`GEMINI_API_KEY` を設定する（https://aistudio.google.com/ で発行）。無料枠では、入力がGoogleのサービス改善に使われることがあるため、実際の会話は送らない。最新の利用規約を確認すること。
 
-使うモデルは `GEMINI_MODEL`（既定 `gemini-3.8-flash`）。混雑（503）や回数制限（429）のときは短い間隔で約90秒やり直し、それでも駄目なら予備のモデル `GEMINI_FALLBACK_MODELS`（既定 `gemini-3.6-flash,gemini-3.5-flash`、空にすると予備なし）に順に切り替える。結果には実際に答えたモデル名が残る。モデルが違うと段階の付け方が変わることがあるので、比べるときは結果のモデル名を確認する。
+使うモデルは `GEMINI_MODEL`（既定 `gemini-3.8-flash`）。混雑（503）や回数制限（429）のときは短い間隔で約90秒やり直し、それでも駄目なら予備のモデル `GEMINI_FALLBACK_MODELS`（既定 `gemini-3.6-flash,gemini-3.5-flash`、空にすると予備なし）に順に切り替える。応答のないリクエストは120秒（`GEMINI_TIMEOUT_S`）で打ち切り、同じように扱う。結果には実際に答えたモデル名が残る。モデルが違うと段階の付け方が変わることがあるので、比べるときは結果のモデル名を確認する。
 
 ### シナリオでの動作確認
 
